@@ -20,7 +20,7 @@ flowchart LR
     P --> L[Gemini]
     L --> V[citation check]
     V -->|valid| A[answer with sources]
-    V -->|no valid citation| F[refusal]
+    V -->|model refusal or no valid citation| F[refusal with reason]
 ```
 
 The interface is a single Streamlit page. `answer_question(question, banks)` is the
@@ -70,8 +70,17 @@ Two query transformations run before retrieval:
    the query. "Bagaimana NPL Bank Mandiri?" with only BMRI selected becomes "Bagaimana
    NPL?", which stops the name from competing with the passage that holds the figure.
 
-A year named in the question narrows the candidate pool to that year, so a 2023
-question cannot be answered from a 2024 report.
+Each branch hands up to `max(top_k * 10, 60)` candidates to fusion: BM25 keeps positive
+scoring passages up to that cap, and the dense branch keeps that many nearest hits (or
+scans the whole bank index when a year is named). The result is not limited to the few
+best hits of one branch alone.
+
+A year named in the question filters candidates to that year before the top six are
+chosen. The dense branch scores the whole bank index and the BM25 branch scores every
+passage of the bank; the year filter then runs on those scores before truncation. This
+stops a 2023 question from being crowded out by 2024 passages that merely score higher.
+If no passage of the named year matches at all, the unfiltered ranking is used instead
+of returning nothing.
 
 ## Answer generation
 
@@ -87,6 +96,11 @@ The reply is then validated, not trusted:
 - An answer whose citations all disappear, or that begins with the refusal phrase, is
   replaced by the refusal text and returned with no sources.
 - Whitespace and punctuation left behind by removed citations are cleaned up.
+
+Every refusal carries a reason naming the rule that stopped it: `empty_question`,
+`no_passages`, `below_relevance_floor`, `model_refusal`, `invalid_or_missing_citation`,
+`daily_cap`, or `llm_error`. The interface ignores the reason; the evaluation report
+stores it next to the refused question.
 
 Generation runs at temperature 0. Reading a figure out of a passage has one right
 answer, and at 0.2 the same prompt refused roughly one question in four that it
@@ -107,6 +121,13 @@ trace.
 Settings come from environment variables locally and from `st.secrets` on Streamlit
 Community Cloud. `rag/config.py` checks the environment first, so the same code runs
 in both places.
+
+The interface labels each cited source as `hlm. PDF <page>` and shows a short note
+under the sources explaining that the number is a PDF page, not the printed folio.
+A failed answer shows a friendly message: a daily-cap message when the request budget
+is spent, an API message for other model failures, and a setup message when the index
+or key is missing. Failures are logged by exception type, with a stack trace for
+unexpected errors, without logging keys or prompts.
 
 ## Decisions
 

@@ -37,6 +37,8 @@ Aturan:
 class LLMUnavailable(RuntimeError):
     """The model could not produce an answer, for any reason the UI should hide."""
 
+    reason = "llm_error"
+
     def __init__(self, message: str, *, retryable: bool = False) -> None:
         super().__init__(message)
         self.retryable = retryable
@@ -44,6 +46,8 @@ class LLMUnavailable(RuntimeError):
 
 class DailyCapReached(LLMUnavailable):
     """The process-wide request budget for today is spent."""
+
+    reason = "daily_cap"
 
 
 # Server-side hiccups worth one more attempt. A 429 is deliberately absent: retrying

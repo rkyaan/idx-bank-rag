@@ -24,6 +24,18 @@ SPACE_BEFORE_PUNCTUATION = re.compile(r"\s+([.,;:])")
 REFUSAL_PREFIX = "informasi itu tidak ada"
 ANSWER_PREFIX = re.compile(r"^\s*(jawaban|answer)\s*:\s*", re.IGNORECASE)
 
+# Why a question was refused. Every refusal names one of these, so an evaluation
+# report can say whether retrieval, the model, or the daily cap ended the attempt.
+REFUSAL_REASONS: tuple[str, ...] = (
+    "empty_question",
+    "no_passages",
+    "below_relevance_floor",
+    "model_refusal",
+    "invalid_or_missing_citation",
+    "daily_cap",
+    "llm_error",
+)
+
 PROMPT_TEMPLATE = """KUTIPAN:
 {context}
 
@@ -62,8 +74,13 @@ def is_refusal(text: str) -> bool:
     )
 
 
-def validate_answer(raw: str, results: list[RetrievedChunk]) -> tuple[str, list[RetrievedChunk]]:
-    """Strip citations the model invented, then report which passages it used."""
+def validate_answer(
+    raw: str, results: list[RetrievedChunk]
+) -> tuple[str, list[RetrievedChunk], str | None]:
+    """Strip citations the model invented, then report which passages it used.
+
+    The third value is the refusal reason, or None when the answer passed.
+    """
     allowed: dict[tuple[str, int], RetrievedChunk] = {
         (result.chunk.doc_id.upper(), result.chunk.page): result for result in results
     }
@@ -79,9 +96,11 @@ def validate_answer(raw: str, results: list[RetrievedChunk]) -> tuple[str, list[
         return f"[{key[0]}, hlm. {key[1]}]"
 
     text = normalize_answer(CITATION_PATTERN.sub(replace, raw))
-    if is_refusal(text) or not cited:
-        return REFUSAL_TEXT, []
-    return text, cited
+    if is_refusal(text):
+        return REFUSAL_TEXT, [], "model_refusal"
+    if not cited:
+        return REFUSAL_TEXT, [], "invalid_or_missing_citation"
+    return text, cited, None
 
 
 class Answerer:
@@ -93,23 +112,28 @@ class Answerer:
         self.settings = settings
 
     def answer(self, question: str, banks: list[str] | None = None) -> dict:
-        """Return {"answer", "sources", "refused"} for a question."""
+        """Return {"answer", "sources", "refused"} and, on refusal, "reason".
+
+        The reason names the rule that refused the question; the UI ignores it and
+        the evaluation report records it.
+        """
         question = question.strip()
         if not question:
-            return refusal()
+            return refusal("empty_question")
 
+        retrieved = self.retriever.search(question, banks)
+        if not retrieved:
+            return refusal("no_passages")
         results = [
-            result
-            for result in self.retriever.search(question, banks)
-            if result.score >= self.settings.min_relevance_score
+            result for result in retrieved if result.score >= self.settings.min_relevance_score
         ]
         if not results:
-            return refusal()
+            return refusal("below_relevance_floor")
 
         prompt = build_prompt(question, results, self.settings.max_context_chars)
-        answer, cited = validate_answer(self.generator.generate(prompt), results)
-        if not cited:
-            return refusal()
+        answer, cited, reason = validate_answer(self.generator.generate(prompt), results)
+        if reason is not None:
+            return refusal(reason)
         return {
             "answer": answer,
             "sources": [result.to_source() for result in cited],
@@ -117,9 +141,11 @@ class Answerer:
         }
 
 
-def refusal() -> dict:
-    """The single refusal response shape, used by every failing path."""
-    return {"answer": REFUSAL_TEXT, "sources": [], "refused": True}
+def refusal(reason: str) -> dict:
+    """A refusal response, labelled with the rule that refused the question."""
+    if reason not in REFUSAL_REASONS:
+        raise ValueError(f"unknown refusal reason: {reason!r}")
+    return {"answer": REFUSAL_TEXT, "sources": [], "refused": True, "reason": reason}
 
 
 _ANSWERER: Answerer | None = None

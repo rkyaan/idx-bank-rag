@@ -86,6 +86,7 @@ def test_grounded_answer_keeps_its_citation() -> None:
     result = answerer.answer("Berapa laba bersih 2024?")
 
     assert result["refused"] is False
+    assert "reason" not in result
     assert "[BBCA_2024, hlm. 112]" in result["answer"]
     assert result["sources"] == [
         {
@@ -113,6 +114,7 @@ def test_answer_without_any_valid_citation_becomes_a_refusal() -> None:
     result = answerer.answer("Berapa laba bersih?")
 
     assert result["refused"] is True
+    assert result["reason"] == "invalid_or_missing_citation"
     assert result["answer"] == REFUSAL_TEXT
     assert result["sources"] == []
 
@@ -122,6 +124,7 @@ def test_model_refusal_is_passed_through_without_sources() -> None:
     result = answerer.answer("Siapa direktur utama tahun 2030?")
 
     assert result["refused"] is True
+    assert result["reason"] == "model_refusal"
     assert result["answer"] == REFUSAL_TEXT
     assert result["sources"] == []
 
@@ -131,7 +134,16 @@ def test_near_miss_refusal_wording_is_still_a_refusal() -> None:
     result = answerer.answer("Berapa harga saham besok?")
 
     assert result["refused"] is True
+    assert result["reason"] == "model_refusal"
     assert result["answer"] == REFUSAL_TEXT
+
+
+def test_refusal_with_an_invented_citation_is_still_a_model_refusal() -> None:
+    answerer, _, _ = make_answerer(reply=f"{REFUSAL_TEXT} [BBNI_2019, hlm. 999]")
+    result = answerer.answer("Berapa harga saham besok?")
+
+    assert result["refused"] is True
+    assert result["reason"] == "model_refusal"
 
 
 def test_empty_question_is_refused_without_calling_the_model() -> None:
@@ -139,6 +151,7 @@ def test_empty_question_is_refused_without_calling_the_model() -> None:
     result = answerer.answer("   ")
 
     assert result["refused"] is True
+    assert result["reason"] == "empty_question"
     assert model.prompts == []
     assert retriever.calls == []
 
@@ -155,6 +168,7 @@ def test_no_retrieved_passages_refuses_before_spending_a_request() -> None:
     result = answerer.answer("Apa itu bank?")
 
     assert result["refused"] is True
+    assert result["reason"] == "no_passages"
     assert model.prompts == []
 
 
@@ -164,6 +178,7 @@ def test_relevance_floor_refuses_weak_matches() -> None:
     result = answerer.answer("Pertanyaan tidak relevan?")
 
     assert result["refused"] is True
+    assert result["reason"] == "below_relevance_floor"
     assert model.prompts == []
 
 
@@ -271,12 +286,34 @@ def test_is_refusal_ignores_case_and_extra_space() -> None:
 
 def test_validate_answer_keeps_page_order_of_first_mention() -> None:
     results = [make_result(page=112), make_result(page=113)]
-    answer, cited = validate_answer(
+    answer, cited, reason = validate_answer(
         "Naik [BBCA_2024, hlm. 113], lalu turun [BBCA_2024, hlm. 112].", results
     )
 
+    assert reason is None
     assert [result.chunk.page for result in cited] == [113, 112]
     assert answer.count("[BBCA_2024") == 2
+
+
+def test_validate_answer_names_the_reason_a_reply_cannot_be_used() -> None:
+    results = [make_result(page=112)]
+
+    refused = validate_answer(REFUSAL_TEXT, results)
+    invented = validate_answer("Naik [BBNI_2019, hlm. 999].", results)
+    accepted = validate_answer("Naik [BBCA_2024, hlm. 112].", results)
+
+    assert refused[2] == "model_refusal"
+    assert invented[2] == "invalid_or_missing_citation"
+    assert accepted[2] is None
+
+
+def test_llm_failures_carry_a_reason_that_matches_the_refusal_reasons() -> None:
+    from rag.generator import DailyCapReached
+    from rag.pipeline import REFUSAL_REASONS
+
+    assert LLMUnavailable("busy").reason == "llm_error"
+    assert DailyCapReached("cap").reason == "daily_cap"
+    assert {LLMUnavailable.reason, DailyCapReached.reason} <= set(REFUSAL_REASONS)
 
 
 def test_retry_recovers_from_a_transient_failure() -> None:

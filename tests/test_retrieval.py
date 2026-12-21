@@ -283,6 +283,52 @@ def test_search_falls_back_when_the_named_year_has_no_passages() -> None:
     assert [result.chunk.chunk_id for result in results] == ["only"]
 
 
+def test_named_year_is_filtered_before_the_results_are_cut() -> None:
+    old = [
+        make_chunk(f"old-{index}", "BBCA", f"laba bersih {index}", year=2023) for index in range(4)
+    ]
+    new = [
+        make_chunk(f"new-{index}", "BBCA", f"laba bersih {index}", year=2024) for index in range(40)
+    ]
+    chunks = old + new
+    vectors = [[0.5, 0.0]] * len(old) + [[1.0, 0.0]] * len(new)
+    retriever = make_retriever(chunks, vectors, FixedEmbedder([1.0, 0.0]))
+
+    results = retriever.search("Berapa laba bersih tahun 2023?", ["BBCA"], top_k=6)
+
+    assert [result.chunk.year for result in results] == [2023] * 4
+    assert {result.chunk.chunk_id for result in results} == {chunk.chunk_id for chunk in old}
+
+
+def test_a_chunk_ranked_46th_inside_the_named_year_enters_the_candidates() -> None:
+    old = [make_chunk(f"old-{index:02d}", "BBCA", "laba bersih", year=2023) for index in range(46)]
+    new = [make_chunk(f"new-{index:03d}", "BBCA", "laba bersih", year=2024) for index in range(300)]
+    chunks = old + new
+    # Every 2024 passage outscores every 2023 passage, so the last 2023 passage ranks
+    # 46th within its year and 346th overall. Only a named-year scan of the bank reaches
+    # it, and the candidate pool (top_k * 10) is wide enough to keep it for top_k=46.
+    vectors = [[0.9 - index * 0.01, 0.0] for index in range(len(old))] + [[1.0, 0.0]] * len(new)
+    retriever = make_retriever(chunks, vectors, FixedEmbedder([1.0, 0.0]))
+
+    results = retriever.search("Berapa laba bersih tahun 2023?", ["BBCA"], top_k=46)
+
+    ids = [result.chunk.chunk_id for result in results]
+    assert "old-45" in ids
+    assert {result.chunk.year for result in results} == {2023}
+
+
+def test_named_year_never_returns_another_year_unless_the_fallback_triggers() -> None:
+    chunks = [
+        make_chunk("no-terms-2023", "BBCA", "alpha beta", year=2023),
+        make_chunk("laba-2024", "BBCA", "laba bersih", year=2024),
+    ] + [make_chunk(f"filler-{index}", "BBCA", f"catatan {index}", year=2024) for index in range(5)]
+    retriever = make_retriever(chunks, [[1.0, 0.0]] * len(chunks), FixedEmbedder([1.0, 0.0]))
+
+    results = retriever.search("Berapa laba bersih tahun 2023?", ["BBCA"], top_k=2, method="bm25")
+
+    assert [result.chunk.year for result in results] == [2024]
+
+
 def test_dense_search_uses_the_expanded_query() -> None:
     chunks = [make_chunk(f"c{i}", "BBCA", f"kalimat {i} biasa") for i in range(4)]
     embedder = RecordingEmbedder()

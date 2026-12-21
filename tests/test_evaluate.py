@@ -11,18 +11,23 @@ from rag.config import PROJECT_ROOT, Settings
 from rag.evaluate import (
     GoldQuestion,
     answerable_pages,
+    contains_value,
     display_path,
     evaluate_answers,
     evaluate_retrieval,
+    evidence_rank,
     hit_at_k,
+    index_page_text,
     load_gold,
     ranked_pages,
     reciprocal_rank,
     rescore_answers,
+    run_metadata,
     verify_gold,
     write_report,
 )
-from rag.generator import LLMUnavailable
+from rag.generator import DailyCapReached, LLMUnavailable
+from rag.retriever import Retriever
 from rag.schemas import Chunk, RetrievedChunk
 
 GOLD_PATH = PROJECT_ROOT / "eval" / "gold_questions.jsonl"
@@ -54,7 +59,7 @@ class ScriptedAnswerer:
         return self.answers.pop(0)
 
 
-def result(doc_id: str, page: int) -> RetrievedChunk:
+def result(doc_id: str, page: int, text: str = "teks") -> RetrievedChunk:
     bank, year = doc_id.split("_")
     return RetrievedChunk(
         chunk=Chunk(
@@ -63,20 +68,21 @@ def result(doc_id: str, page: int) -> RetrievedChunk:
             bank=bank,
             year=int(year),
             page=page,
-            text="teks",
+            text=text,
             n_tokens=1,
         ),
         score=0.02,
     )
 
 
-def answered(doc: str, page: int, refused: bool = False) -> dict:
+def answered(doc: str, page: int, refused: bool = False, **extra) -> dict:
     if refused:
-        return {"answer": "tidak ada", "sources": [], "refused": True}
+        return {"answer": "tidak ada", "sources": [], "refused": True, **extra}
     return {
-        "answer": "jawaban",
+        "answer": extra.pop("text", "jawaban"),
         "sources": [{"doc": doc, "page": page, "snippet": "s"}],
         "refused": False,
+        **extra,
     }
 
 
@@ -136,6 +142,31 @@ def test_duplicate_ids_are_rejected(tmp_path: Path) -> None:
 @needs_index
 def test_every_expected_value_really_appears_on_its_page() -> None:
     assert verify_gold(load_gold(GOLD_PATH), PROJECT_ROOT / "index") == []
+
+
+@needs_index
+def test_shipped_index_meets_the_retrieval_baseline() -> None:
+    retriever = Retriever.from_index(PROJECT_ROOT / "index", Settings())
+    gold = load_gold(GOLD_PATH)
+    answerable = answerable_pages(gold, index_page_text(PROJECT_ROOT / "index"))
+
+    report = evaluate_retrieval(retriever, gold, ["hybrid"], 6, answerable)["methods"]["hybrid"]
+
+    assert report["evidence_hit_rate"] >= 0.90
+    assert report["answerable_hit_rate"] >= 0.933
+    assert report["answerable_mrr"] >= 0.71
+
+
+@needs_index
+def test_gold_value_matching_ignores_substrings_inside_real_pages() -> None:
+    gold = {question.id: question for question in load_gold(GOLD_PATH)}
+    page_text = index_page_text(PROJECT_ROOT / "index")
+
+    pages = answerable_pages([gold["bris-2024-profit"]], page_text)["bris-2024-profit"]
+
+    assert ("BRIS_2024", 189) in pages
+    for page in (541, 588, 616, 618, 635, 655):
+        assert ("BRIS_2024", page) not in pages
 
 
 def test_ranked_pages_collapses_repeated_pages_and_keeps_order() -> None:
@@ -202,6 +233,72 @@ def test_retrieval_report_lists_misses() -> None:
     assert report["methods"]["bm25"]["missed"] == ["q1"]
 
 
+def test_chunk_level_evidence_is_scored_on_the_retrieved_text() -> None:
+    questions = [
+        GoldQuestion(
+            id="q1",
+            question="Berapa laba?",
+            banks=["BBCA"],
+            doc_id="BBCA_2024",
+            pages=(10,),
+            must_contain=("99",),
+        )
+    ]
+    retriever = StubRetriever(
+        [
+            result("BBCA_2024", 12, "halaman ini tidak menyebut angkanya"),
+            result("BBCA_2024", 10, "laba bersih 99 triliun"),
+        ]
+    )
+
+    report = evaluate_retrieval(retriever, questions, ["hybrid"], 6)["methods"]["hybrid"]
+
+    assert report["evidence_hit_rate"] == 1.0
+    assert report["evidence_mrr"] == pytest.approx(0.5)
+    assert report["top1_evidence_rate"] == 0.0
+    assert report["evidence_misses"] == []
+
+
+def test_chunk_level_evidence_separates_a_page_hit_from_a_chunk_hit() -> None:
+    questions = [
+        GoldQuestion(
+            id="q1",
+            question="Berapa laba?",
+            banks=["BBCA"],
+            doc_id="BBCA_2024",
+            pages=(10,),
+            must_contain=("99",),
+        )
+    ]
+    retriever = StubRetriever([result("BBCA_2024", 10, "halaman benar, potongan salah")])
+
+    report = evaluate_retrieval(retriever, questions, ["hybrid"], 6)["methods"]["hybrid"]
+
+    assert report["hit_rate"] == 1.0
+    assert report["evidence_hit_rate"] == 0.0
+    assert report["top1_evidence_rate"] == 0.0
+    assert report["evidence_misses"] == ["q1"]
+
+
+def test_top1_evidence_counts_only_the_first_chunk() -> None:
+    questions = [
+        GoldQuestion(
+            id="q1",
+            question="Berapa laba?",
+            banks=["BBCA"],
+            doc_id="BBCA_2024",
+            pages=(10,),
+            must_contain=("99",),
+        )
+    ]
+    retriever = StubRetriever([result("BBCA_2024", 10, "laba 99 triliun")])
+
+    report = evaluate_retrieval(retriever, questions, ["hybrid"], 6)["methods"]["hybrid"]
+
+    assert report["evidence_mrr"] == 1.0
+    assert report["top1_evidence_rate"] == 1.0
+
+
 def test_out_of_scope_questions_are_left_out_of_retrieval_scores() -> None:
     questions = [GoldQuestion(id="oos", question="Cuaca?", out_of_scope=True)]
     report = evaluate_retrieval(StubRetriever([]), questions, ["hybrid"], 6)
@@ -228,6 +325,53 @@ def test_answerable_pages_scan_the_whole_document() -> None:
     }
 
     assert answerable_pages(questions, page_text) == {"q1": {("BBCA_2024", 10), ("BBCA_2024", 11)}}
+
+
+def test_numeric_values_do_not_match_inside_longer_numbers() -> None:
+    assert contains_value("Rp7,01 triliun", "7,01")
+    assert contains_value("7,01%", "7,01")
+    assert contains_value("(7,01)", "7,01")
+    assert contains_value("54.836.305", "54.836")
+    assert contains_value("1.576,95", "1.576")
+    assert not contains_value("47,016,211", "7,01")
+    assert not contains_value("7,011", "7,01")
+    assert not contains_value("127,357,014", "7,01")
+    assert not contains_value("1.054.836", "54.836")
+    assert not contains_value("1.054.836", "054.836")
+
+
+def test_answerable_pages_ignores_numeric_substrings_inside_longer_numbers() -> None:
+    questions = [
+        GoldQuestion(
+            id="q1",
+            question="Berapa laba?",
+            doc_id="BRIS_2024",
+            pages=(189,),
+            must_contain=("7,00", "7,01"),
+        )
+    ]
+    page_text = {
+        ("BRIS_2024", 189): "laba bersih Rp7,01 triliun",
+        ("BRIS_2024", 541): "nilai 47,016,211",
+        ("BRIS_2024", 588): "kode 7,011",
+        ("BRIS_2024", 616): "nilai 157,013",
+        ("BRIS_2024", 618): "nilai 47,016,211",
+        ("BRIS_2024", 635): "nilai 97,014",
+        ("BRIS_2024", 655): "nilai 127,357,014",
+    }
+
+    assert answerable_pages(questions, page_text) == {"q1": {("BRIS_2024", 189)}}
+
+
+def test_evidence_rank_ignores_numeric_substrings_inside_longer_numbers() -> None:
+    results = [
+        result("BRIS_2024", 541, "nilai 47,016,211"),
+        result("BRIS_2024", 588, "kode 7,011"),
+        result("BRIS_2024", 189, "laba bersih Rp7,01 triliun"),
+    ]
+
+    assert evidence_rank(results[:2], ["7,00", "7,01"]) is None
+    assert evidence_rank(results, ["7,00", "7,01"]) == 3
 
 
 def test_answer_scoring_counts_an_answer_that_cites_the_gold_page() -> None:
@@ -307,6 +451,32 @@ class RateLimitedAnswerer:
         return self.then
 
 
+class MixedAnswerer:
+    """Answers or raises per scripted call, in order."""
+
+    def __init__(self, responses: list[dict | Exception]) -> None:
+        self.responses = list(responses)
+        self.calls = 0
+
+    def answer(self, question: str, banks=None) -> dict:
+        self.calls += 1
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+class DailyCapAnswerer:
+    """Raises the daily cap error on every call, counting the calls."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def answer(self, question: str, banks=None) -> dict:
+        self.calls += 1
+        raise DailyCapReached("daily request cap of 200 reached")
+
+
 def a_question() -> GoldQuestion:
     return GoldQuestion(
         id="q1",
@@ -335,6 +505,134 @@ def test_a_persistent_rate_limit_is_counted_as_an_error_not_a_refusal() -> None:
     assert report["in_scope"]["errors"] == 1
     assert report["in_scope"]["refused"] == 0
     assert report["in_scope"]["answer_rate"] == 0.0
+
+
+def test_errors_are_kept_out_of_the_answer_rate_denominator() -> None:
+    questions = [
+        a_question(),
+        GoldQuestion(
+            id="q2",
+            question="Berapa laba lagi?",
+            doc_id="BBCA_2024",
+            pages=(10,),
+            must_contain=("99",),
+        ),
+        GoldQuestion(id="oos", question="Cuaca?", out_of_scope=True),
+    ]
+    failures = [LLMUnavailable("busy"), LLMUnavailable("busy")]
+    answerer = MixedAnswerer([answered("BBCA_2024", 10), *failures, *failures])
+
+    report = evaluate_answers(answerer, questions, 0.0, lambda _: None)
+
+    assert report["in_scope"]["questions"] == 2
+    assert report["in_scope"]["scored"] == 1
+    assert report["in_scope"]["answered"] == 1
+    assert report["in_scope"]["errors"] == 1
+    assert report["in_scope"]["answer_rate"] == 1.0
+    assert report["out_of_scope"]["questions"] == 1
+    assert report["out_of_scope"]["scored"] == 0
+    assert report["out_of_scope"]["errors"] == 1
+    assert report["out_of_scope"]["refused"] == 0
+    assert report["out_of_scope"]["refusal_rate"] == 0.0
+
+
+def test_rescoring_matches_a_fresh_run_when_errors_are_present() -> None:
+    questions = [
+        a_question(),
+        GoldQuestion(
+            id="q2",
+            question="Berapa laba lagi?",
+            doc_id="BBCA_2024",
+            pages=(10,),
+            must_contain=("99",),
+        ),
+        GoldQuestion(id="oos", question="Cuaca?", out_of_scope=True),
+    ]
+    failures = [LLMUnavailable("busy"), LLMUnavailable("busy")]
+    fresh = evaluate_answers(
+        MixedAnswerer([answered("BBCA_2024", 10), *failures, *failures]),
+        questions,
+        0.0,
+        lambda _: None,
+    )
+
+    rescored = rescore_answers({"details": fresh["details"]}, questions)
+
+    assert rescored["in_scope"] == fresh["in_scope"]
+    assert rescored["out_of_scope"] == fresh["out_of_scope"]
+
+
+def test_rescoring_derives_errors_from_details_not_the_stored_summary() -> None:
+    questions = [
+        a_question(),
+        GoldQuestion(
+            id="q2",
+            question="Berapa laba lagi?",
+            doc_id="BBCA_2024",
+            pages=(10,),
+            must_contain=("99",),
+        ),
+        GoldQuestion(id="oos", question="Cuaca?", out_of_scope=True),
+    ]
+    stored = {
+        "in_scope": {"questions": 99, "errors": 99},
+        "out_of_scope": {"questions": 99, "errors": 99},
+        "details": [
+            {"id": "q1", "refused": False, "cited": [["BBCA_2024", 10]], "answer": "jawaban"},
+            {"id": "q2", "refused": False, "cited": [], "error": True, "reason": "daily_cap"},
+            {"id": "oos", "refused": False, "cited": [], "error": True, "reason": "daily_cap"},
+        ],
+    }
+
+    rescored = rescore_answers(stored, questions)
+
+    assert rescored["in_scope"]["questions"] == 2
+    assert rescored["in_scope"]["errors"] == 1
+    assert rescored["in_scope"]["scored"] == 1
+    assert rescored["in_scope"]["answer_rate"] == 1.0
+    assert rescored["out_of_scope"]["questions"] == 1
+    assert rescored["out_of_scope"]["errors"] == 1
+    assert rescored["out_of_scope"]["scored"] == 0
+
+
+def test_a_daily_cap_stops_the_run_without_sleeping_or_calling_again() -> None:
+    questions = [
+        a_question(),
+        GoldQuestion(
+            id="q2",
+            question="Berapa laba lagi?",
+            doc_id="BBCA_2024",
+            pages=(10,),
+            must_contain=("99",),
+        ),
+    ]
+    answerer = DailyCapAnswerer()
+    waits: list[float] = []
+
+    report = evaluate_answers(answerer, questions, 4.5, waits.append)
+
+    assert waits == []
+    assert answerer.calls == 1
+    assert report["in_scope"]["errors"] == 2
+    assert report["in_scope"]["scored"] == 0
+    assert report["in_scope"]["answer_rate"] == 0.0
+    assert [entry["reason"] for entry in report["details"]] == ["daily_cap", "daily_cap"]
+
+
+def test_a_daily_cap_on_the_retry_is_not_retried_again() -> None:
+    answerer = MixedAnswerer(
+        [
+            LLMUnavailable("busy"),
+            DailyCapReached("daily request cap of 200 reached"),
+        ]
+    )
+    waits: list[float] = []
+
+    report = evaluate_answers(answerer, [a_question()], 0.0, waits.append)
+
+    assert waits == [20.0]
+    assert answerer.calls == 2
+    assert report["details"][0]["reason"] == "daily_cap"
 
 
 def test_questions_are_paced_to_stay_under_the_per_minute_limit() -> None:
@@ -467,7 +765,90 @@ def test_answer_scoring_records_what_each_answer_cited() -> None:
     questions = [a_question()]
     report = evaluate_answers(ScriptedAnswerer([answered("BBCA_2024", 10)]), questions)
 
-    assert report["details"] == [{"id": "q1", "refused": False, "cited": [("BBCA_2024", 10)]}]
+    assert report["details"] == [
+        {
+            "id": "q1",
+            "refused": False,
+            "cited": [("BBCA_2024", 10)],
+            "answer": "jawaban",
+        }
+    ]
+
+
+def test_a_refusal_records_the_reason_it_was_refused() -> None:
+    questions = [a_question()]
+    report = evaluate_answers(
+        ScriptedAnswerer([answered("", 0, True, reason="model_refusal")]), questions
+    )
+
+    assert report["details"][0]["reason"] == "model_refusal"
+    assert report["details"][0]["answer"] == "tidak ada"
+
+
+def test_a_refusal_without_a_reason_is_still_labelled() -> None:
+    questions = [a_question()]
+    report = evaluate_answers(ScriptedAnswerer([answered("", 0, True)]), questions)
+
+    assert report["details"][0]["reason"] == "unknown"
+
+
+def test_a_question_that_ran_out_of_quota_is_recorded_with_its_reason() -> None:
+    questions = [a_question()]
+    answerer = RateLimitedAnswerer(2, answered("BBCA_2024", 10))
+    report = evaluate_answers(answerer, questions, 0.0, lambda _: None)
+
+    assert report["in_scope"]["errors"] == 1
+    assert report["details"] == [
+        {
+            "id": "q1",
+            "refused": False,
+            "cited": [],
+            "error": True,
+            "reason": "llm_error",
+        }
+    ]
+
+
+def test_an_out_of_scope_error_is_kept_out_of_the_refusal_rate() -> None:
+    questions = [GoldQuestion(id="oos", question="Cuaca?", out_of_scope=True)]
+    report = evaluate_answers(RateLimitedAnswerer(2, {}), questions, 0.0, lambda _: None)
+
+    assert report["out_of_scope"]["errors"] == 1
+    assert report["out_of_scope"]["refusal_rate"] == 0.0
+    assert report["out_of_scope"]["wrongly_answered"] == []
+
+
+def test_the_reported_answer_is_truncated_to_400_characters() -> None:
+    questions = [a_question()]
+    long_answer = "x" * 1000
+    report = evaluate_answers(
+        ScriptedAnswerer([answered("BBCA_2024", 10, text=long_answer)]), questions
+    )
+
+    assert len(report["details"][0]["answer"]) == 400
+
+
+def test_rescoring_ignores_entries_that_never_ran() -> None:
+    questions = [a_question()]
+    stored = {
+        "in_scope": {"errors": 1},
+        "out_of_scope": {"errors": 0},
+        "details": [
+            {
+                "id": "q1",
+                "refused": False,
+                "cited": [],
+                "error": True,
+                "reason": "daily_cap",
+            }
+        ],
+    }
+
+    rescored = rescore_answers(stored, questions)
+
+    assert rescored["in_scope"]["questions"] == 1
+    assert rescored["in_scope"]["answered"] == 0
+    assert rescored["in_scope"]["errors"] == 1
 
 
 def test_rescoring_recomputes_metrics_from_a_stored_report() -> None:
@@ -524,3 +905,34 @@ def test_the_committed_report_contains_no_local_paths() -> None:
     text = report.read_text(encoding="utf-8")
     assert "/home/" not in text
     assert "C:\\Users" not in text
+
+
+def test_run_metadata_records_the_model_settings_and_index(tmp_path: Path) -> None:
+    index_dir = write_fake_index(tmp_path, [chunk_row("BBCA_2024", 10, "laba 99")])
+    (index_dir / "manifest.json").write_text(
+        json.dumps({"built_at": "2026-11-25T11:05:17+00:00"}), encoding="utf-8"
+    )
+    settings = Settings(llm_model="gemini-test", llm_temperature=0.0)
+
+    metadata = run_metadata(settings, index_dir, 6)
+
+    assert metadata["llm_model"] == "gemini-test"
+    assert metadata["llm_temperature"] == 0.0
+    assert metadata["top_k"] == 6
+    assert metadata["retrieval_method"] == "hybrid"
+    assert metadata["chunk_min_tokens"] == 400
+    assert metadata["chunk_max_tokens"] == 450
+    assert metadata["chunk_overlap_ratio"] == 0.12
+    assert metadata["index_built_at"] == "2026-11-25T11:05:17+00:00"
+    assert len(metadata["index_manifest_sha256"]) == 64
+    assert metadata["index_bundle_sha256"] == settings.index_bundle_sha256
+    assert "llm_api_key" not in metadata
+
+
+def test_run_metadata_survives_a_missing_manifest(tmp_path: Path) -> None:
+    index_dir = write_fake_index(tmp_path, [chunk_row("BBCA_2024", 10, "laba 99")])
+
+    metadata = run_metadata(Settings(), index_dir, 6)
+
+    assert "index_manifest_sha256" not in metadata
+    assert metadata["top_k"] == 6

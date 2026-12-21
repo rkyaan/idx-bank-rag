@@ -33,7 +33,8 @@ question ──► query expansion ──► BM25 + vector search ──► RRF 
 2. Chunks are embedded with `intfloat/multilingual-e5-small` through ONNX Runtime on
    the CPU, so no GPU or PyTorch install is needed.
 3. Retrieval is hybrid: dense search finds paraphrases, BM25 finds exact terms such as
-   `NPL` or `CAR`, and reciprocal rank fusion merges the two rankings.
+   `NPL` or `CAR`, and reciprocal rank fusion merges the two rankings. A year named in
+   the question filters candidates to that year before the top six are chosen.
 4. The six best passages are sent to Gemini with instructions to answer only from
    them. Every citation in the reply is checked against the passages that were
    actually retrieved; an answer without a valid citation becomes a refusal.
@@ -58,19 +59,21 @@ the sources.
 Measured on a hand-judged set of 36 questions (30 answerable, 6 out of scope) with
 top-6 retrieval:
 
-| Retrieval | Any-page hit | Any-page MRR |
-|---|---|---|
-| Hybrid (shipped) | 0.933 | 0.712 |
-| BM25 only | 0.833 | 0.608 |
-| Vector only | 0.800 | 0.653 |
+| Retrieval | Any-page hit | Any-page MRR | Chunk evidence hit |
+|---|---|---|---|
+| Hybrid (shipped) | 0.967 | 0.790 | 0.967 |
+| BM25 only | 0.933 | 0.703 | 0.900 |
+| Vector only | 0.867 | 0.750 | 0.800 |
 
-- 27 of 30 answerable questions answered (0.900).
-- 25 of those 27 cited a page that really contains the figure (0.926).
+- 26 of 30 answerable questions answered (0.867).
+- All 26 answers cited a page that really contains the figure (1.000).
 - 6 of 6 out-of-scope questions refused (1.000).
 
-Three answerable questions are refused because the passage holding the figure is not
-in the top six, and two answers cite a page that does not hold the figure. No answer
-invented a number. Reproduce with:
+The four refused questions each record why they were refused. One
+(`bbri-2023-assets`) is a retrieval miss: the figure was not in any of the six retrieved
+chunks. For the other three the evidence was retrieved, but the model replied with a
+refusal or without a valid citation. No answer cited a page that does not hold the
+figure. Reproduce with:
 
 ```bash
 python -m rag.evaluate --top-k 6 --pace-seconds 5
@@ -78,7 +81,9 @@ python -m rag.evaluate --top-k 6 --pace-seconds 5
 
 ## Limitations
 
-- Citations use PDF page numbers, not the printed page numbers in the report.
+- Citations use PDF page numbers, not the printed page numbers in the report. The
+  interface labels each source as `hlm. PDF <page>` and adds a note under the sources
+  explaining the difference.
 - Tables and charts are read optimistically. A chart-heavy page may be extracted as a
   run of numbers without their column headers, and the answer can then associate a
   figure with the wrong period.
@@ -149,7 +154,8 @@ pytest
 ```
 
 The UI tests drive the real Streamlit app through `streamlit.testing`, with the model
-stubbed, so they run offline and do not spend API quota.
+stubbed, so they run offline and do not spend API quota. GitHub Actions runs the same
+three checks on pushes to `main` and on pull requests (`.github/workflows/ci.yml`).
 
 ## Documentation
 

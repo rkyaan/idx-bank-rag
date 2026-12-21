@@ -92,6 +92,11 @@ class Retriever:
         for position, chunk in enumerate(chunks):
             self._positions.setdefault(chunk.bank, []).append(position)
             self._years.setdefault(chunk.bank, set()).add(chunk.year)
+        self._chunk_years = np.asarray([chunk.year for chunk in chunks], dtype=np.int32)
+        self._positions_array = {
+            bank: np.asarray(positions, dtype=np.int64)
+            for bank, positions in self._positions.items()
+        }
 
         self._bm25: dict[str, BM25Okapi] = {}
         for bank, positions in self._positions.items():
@@ -145,20 +150,23 @@ class Retriever:
 
         limit = top_k or self.settings.top_k
         mode = method or self.settings.retrieval_method
-        candidates = max(limit * 5, 20)
+        candidates = max(limit * 10, 60)
 
         # A bank name is noise only when the filter has already narrowed the search to it.
         redundant = selected if len(selected) < len(self.available_banks) else []
         expanded = expand_query(strip_bank_mentions(query, redundant))
         years = mentioned_years(query, set().union(*(self._years[bank] for bank in selected)))
-        dense = self._dense(expanded, selected, candidates) if mode in {"hybrid", "vector"} else []
-        dense = self._keep_years(dense, years)
+        dense = (
+            self._dense(expanded, selected, candidates, years)
+            if mode in {"hybrid", "vector"}
+            else []
+        )
         if mode == "vector":
             picked = dense[:limit]
         elif mode == "bm25":
-            picked = self._keep_years(self._sparse(expanded, selected, candidates), years)[:limit]
+            picked = self._sparse(expanded, selected, candidates, years)[:limit]
         else:
-            sparse = self._keep_years(self._sparse(expanded, selected, candidates), years)
+            sparse = self._sparse(expanded, selected, candidates, years)
             if not dense:
                 picked = sparse[:limit]
             else:
@@ -182,54 +190,72 @@ class Retriever:
             raise ValueError(f"Unknown bank(s): {', '.join(unknown)}")
         return [bank for bank in banks if bank in self.indexes]
 
-    def _keep_years(
-        self, hits: list[tuple[str, float]], years: set[int]
+    def _rank(
+        self, scores: np.ndarray, positions: np.ndarray, years: set[int], k: int
     ) -> list[tuple[str, float]]:
-        """Prefer hits from a named year, but never return nothing because of the filter."""
-        if not years:
-            return hits
-        kept = [hit for hit in hits if self._by_id[hit[0]].year in years]
-        return kept or hits
+        """Rank scored positions, keep only a named year, then cut at k.
 
-    def _dense(self, query: str, banks: list[str], k: int) -> list[tuple[str, float]]:
+        The year filter runs before the cut so a question about 2023 is not crowded
+        out by 2024 passages that merely scored higher. If no passage of the named
+        year scored at all, the unfiltered ranking is used instead of nothing.
+        """
+        if scores.size == 0:
+            return []
+        if years:
+            in_year = np.isin(self._chunk_years[positions], list(years))
+            if in_year.any():
+                scores = scores[in_year]
+                positions = positions[in_year]
+        order = np.lexsort((positions, -scores))[:k]
+        return [
+            (self.chunks[int(positions[index])].chunk_id, float(scores[index])) for index in order
+        ]
+
+    def _dense(
+        self, query: str, banks: list[str], k: int, years: set[int]
+    ) -> list[tuple[str, float]]:
         vector = self.embedder.embed_query(query).reshape(1, -1).astype(np.float32)
-        hits: list[tuple[float, int]] = []
+        score_parts: list[np.ndarray] = []
+        position_parts: list[np.ndarray] = []
         for bank in banks:
             index = self.indexes[bank]
-            count = min(k, index.ntotal)
+            # When a year is named the whole bank is scanned, so the year filter can
+            # run over every scored passage instead of just the global top k.
+            count = index.ntotal if years else min(k, index.ntotal)
             if count == 0:
                 continue
             scores, local_ids = index.search(vector, count)
-            for score, local_id in zip(scores[0], local_ids[0], strict=True):
-                if local_id < 0:
-                    continue
-                hits.append((float(score), self._positions[bank][int(local_id)]))
+            local = local_ids[0]
+            found = local >= 0
+            if not found.any():
+                continue
+            score_parts.append(scores[0][found])
+            position_parts.append(self._positions_array[bank][local[found]])
+        if not score_parts:
+            return []
+        return self._rank(np.concatenate(score_parts), np.concatenate(position_parts), years, k)
 
-        hits.sort(key=lambda item: (-item[0], item[1]))
-        return [(self.chunks[position].chunk_id, score) for score, position in hits[:k]]
-
-    def _sparse(self, query: str, banks: list[str], k: int) -> list[tuple[str, float]]:
+    def _sparse(
+        self, query: str, banks: list[str], k: int, years: set[int]
+    ) -> list[tuple[str, float]]:
         tokens = tokenize(query)
         if not tokens:
             return []
-        hits: list[tuple[float, int]] = []
+        score_parts: list[np.ndarray] = []
+        position_parts: list[np.ndarray] = []
         for bank in banks:
             bm25 = self._bm25.get(bank)
             if bm25 is None:
                 continue
-            scores = bm25.get_scores(tokens)
-            if len(scores) == 0:
+            scores = np.asarray(bm25.get_scores(tokens), dtype=np.float64)
+            found = scores > 0
+            if not found.any():
                 continue
-            count = min(k, len(scores))
-            top = np.argsort(scores)[::-1][:count]
-            for local_id in top:
-                score = float(scores[local_id])
-                if score <= 0:
-                    continue
-                hits.append((score, self._positions[bank][int(local_id)]))
-
-        hits.sort(key=lambda item: (-item[0], item[1]))
-        return [(self.chunks[position].chunk_id, score) for score, position in hits[:k]]
+            score_parts.append(scores[found])
+            position_parts.append(self._positions_array[bank][found])
+        if not score_parts:
+            return []
+        return self._rank(np.concatenate(score_parts), np.concatenate(position_parts), years, k)
 
 
 def main(argv: list[str] | None = None) -> int:

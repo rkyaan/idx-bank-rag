@@ -6,14 +6,17 @@ live in rag/, so this file only calls answer_question(question, banks).
 
 from __future__ import annotations
 
+import logging
 import time
 
 import streamlit as st
 
 from rag.config import BANKS, Settings
-from rag.generator import LLMUnavailable
+from rag.generator import DailyCapReached, LLMUnavailable
 from rag.index_bundle import IndexUnavailable, ensure_index
 from rag.pipeline import answer_question, get_answerer
+
+logger = logging.getLogger(__name__)
 
 
 class SetupError(RuntimeError):
@@ -37,9 +40,11 @@ REFUSAL = (
 )
 THROTTLE_MSG = "Terlalu cepat. Tunggu beberapa detik, lalu coba lagi."
 API_ERROR_MSG = "Layanan AI sedang sibuk atau kuotanya habis. Coba lagi sebentar lagi."
+DAILY_CAP_MSG = "Kuota harian demo sudah habis, coba lagi besok."
 SETUP_MSG = "Dokumen atau kunci API belum siap, jadi jawaban belum bisa dibuat."
 NO_BANK_MSG = "Pilih minimal satu bank di sidebar."
 DISCLAIMER = "Bukan nasihat keuangan. Jawaban bersumber dari laporan tahunan publik."
+PDF_PAGE_NOTE = "Nomor halaman merujuk ke halaman berkas PDF, bukan nomor halaman cetak di laporan."
 
 
 def is_throttled(
@@ -65,15 +70,21 @@ def load_answerer():
     return get_answerer(settings)
 
 
+def render_sources(sources: list[dict]) -> None:
+    """List the cited pages, labelled as PDF pages so the folio is not mistaken."""
+    with st.expander(f"Sumber ({len(sources)})"):
+        for source in sources:
+            st.markdown(f"**{source['doc']}**, hlm. PDF {source['page']}")
+            st.caption(source["snippet"])
+        st.caption(PDF_PAGE_NOTE)
+
+
 def render_message(message: dict) -> None:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
         sources = message.get("sources") or []
         if sources:
-            with st.expander(f"Sumber ({len(sources)})"):
-                for source in sources:
-                    st.markdown(f"**{source['doc']}**, hlm. {source['page']}")
-                    st.caption(source["snippet"])
+            render_sources(sources)
 
 
 def answer(question: str, banks: list[str]) -> None:
@@ -83,13 +94,20 @@ def answer(question: str, banks: list[str]) -> None:
             with st.spinner("Mencari di dokumen"):
                 load_answerer()
                 result = answer_question(question, banks)
-        except LLMUnavailable:
+        except DailyCapReached:
+            logger.warning("daily request cap reached")
+            st.error(DAILY_CAP_MSG)
+            return
+        except LLMUnavailable as exc:
+            logger.warning("LLM unavailable: %s", type(exc).__name__)
             st.error(API_ERROR_MSG)
             return
-        except (FileNotFoundError, SetupError, IndexUnavailable):
+        except (FileNotFoundError, SetupError, IndexUnavailable) as exc:
+            logger.warning("setup incomplete: %s", type(exc).__name__)
             st.error(SETUP_MSG)
             return
         except Exception:
+            logger.exception("unexpected error while answering a question")
             st.error(API_ERROR_MSG)
             return
 
@@ -97,10 +115,7 @@ def answer(question: str, banks: list[str]) -> None:
         sources = [] if result["refused"] else result["sources"]
         st.markdown(content)
         if sources:
-            with st.expander(f"Sumber ({len(sources)})"):
-                for source in sources:
-                    st.markdown(f"**{source['doc']}**, hlm. {source['page']}")
-                    st.caption(source["snippet"])
+            render_sources(sources)
         st.session_state.messages.append(
             {"role": "assistant", "content": content, "sources": sources}
         )

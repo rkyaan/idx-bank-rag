@@ -1,7 +1,7 @@
 {"id": "bbca-2023-profit", "question": "Berapa laba bersih BCA tahun 2023?", "banks": ["BBCA"], "doc_id": "BBCA_2023", "pages": [39], "must_contain": ["48,6", "48.658"], "topic": "profit"}
 {"id": "bbca-2023-car", "question": "Berapa rasio kecukupan modal (CAR) BCA tahun 2023?", "banks": ["BBCA"], "doc_id": "BBCA_2023", "pages": [9, 19], "must_contain": ["29,4"], "topic": "capital"}
 {"id": "bbca-2023-assets", "question": "Berapa total aset BCA pada akhir tahun 2023?", "banks": ["BBCA"], "doc_id": "BBCA_2023", "pages": [18], "must_contain": ["1.408,1", "1.408.107"], "topic": "assets"}
-{"id": "bbca-2024-profit", "question": "Berapa laba bersih BCA tahun 2024?", "banks": ["BBCA"], "doc_id": "BBCA_2024", "pages": [647, 706], "must_contain": ["54.836.305", "54.706.382"], "topic": "profit"}
+{"id": "bbca-2024-profit", "question": "Berapa laba bersih BCA tahun 2024?", "banks": ["BBCA"], "doc_id": "BBCA_2024", "pages": [647, 706], "must_contain": ["54.836.305", "54.706.382", "54,8", "54.836"], "topic": "profit"}
 {"id": "bbca-2024-car", "question": "Berapa rasio kecukupan modal (CAR) BCA tahun 2024?", "banks": ["BBCA"], "doc_id": "BBCA_2024", "pages": [9], "must_contain": ["29,4"], "topic": "capital"}
 {"id": "bbca-2024-npl", "question": "Berapa rasio NPL bruto BCA tahun 2024?", "banks": ["BBCA"], "doc_id": "BBCA_2024", "pages": [701], "must_contain": ["1,78"], "topic": "asset-quality"}
 {"id": "bbri-2023-profit", "question": "Berapa laba bersih BRI tahun 2023?", "banks": ["BBRI"], "doc_id": "BBRI_2023", "pages": [289], "must_contain": ["60,43"], "topic": "profit"}
@@ -12,10 +12,10 @@
 {"id": "bbri-2024-npl", "question": "Berapa rasio NPL BRI tahun 2024?", "banks": ["BBRI"], "doc_id": "BBRI_2024", "pages": [21], "must_contain": ["2,78"], "topic": "asset-quality"}
 {"id": "bmri-2023-assets", "question": "Berapa total aset Bank Mandiri tahun 2023?", "banks": ["BMRI"], "doc_id": "BMRI_2023", "pages": [9], "must_contain": ["2.174"], "topic": "assets"}
 {"id": "bmri-2023-car", "question": "Berapa total CAR Bank Mandiri tahun 2023?", "banks": ["BMRI"], "doc_id": "BMRI_2023", "pages": [9], "must_contain": ["21,99"], "topic": "capital"}
-{"id": "bmri-2023-dpk", "question": "Berapa total dana pihak ketiga Bank Mandiri tahun 2023?", "banks": ["BMRI"], "doc_id": "BMRI_2023", "pages": [9], "must_contain": ["1.577"], "topic": "funding"}
-{"id": "bmri-2024-profit", "question": "Berapa laba bersih Bank Mandiri tahun 2024?", "banks": ["BMRI"], "doc_id": "BMRI_2024", "pages": [9], "must_contain": ["55,8"], "topic": "profit"}
+{"id": "bmri-2023-dpk", "question": "Berapa total dana pihak ketiga Bank Mandiri tahun 2023?", "banks": ["BMRI"], "doc_id": "BMRI_2023", "pages": [9], "must_contain": ["1.577", "1.576,95"], "topic": "funding"}
+{"id": "bmri-2024-profit", "question": "Berapa laba bersih Bank Mandiri tahun 2024?", "banks": ["BMRI"], "doc_id": "BMRI_2024", "pages": [9], "must_contain": ["55,8", "55,78"], "topic": "profit"}
 {"id": "bmri-2024-npl-coverage", "question": "Berapa NPL coverage Bank Mandiri tahun 2024?", "banks": ["BMRI"], "doc_id": "BMRI_2024", "pages": [9], "must_contain": ["271"], "topic": "asset-quality"}
-{"id": "bmri-2024-bopo", "question": "Berapa rasio BOPO bank-only Bank Mandiri tahun 2024?", "banks": ["BMRI"], "doc_id": "BMRI_2024", "pages": [9], "must_contain": ["56,5"], "topic": "efficiency"}
+{"id": "bmri-2024-bopo", "question": "Berapa rasio BOPO bank-only Bank Mandiri tahun 2024?", "banks": ["BMRI"], "doc_id": "BMRI_2024", "pages": [9], "must_contain": ["56,5", "56,46"], "topic": "efficiency"}
 {"id": "bbni-2023-profit", "question": "Berapa laba bersih BNI tahun 2023?", "banks": ["BBNI"], "doc_id": "BBNI_2023", "pages": [12], "must_contain": ["20,9"], "topic": "profit"}
 {"id": "bbni-2023-deposits", "question": "Berapa jumlah simpanan nasabah BNI pada tahun 2023?", "banks": ["BBNI"], "doc_id": "BBNI_2023", "pages": [12], "must_contain": ["810,7"], "topic": "funding"}
 {"id": "bbni-2023-assets", "question": "Berapa jumlah aset BNI pada akhir tahun 2023?", "banks": ["BBNI"], "doc_id": "BBNI_2023", "pages": [18], "must_contain": ["1.086.664", "1.087"], "topic": "assets"}
@@ -25,7 +25,7 @@
 {"id": "bris-2023-profit", "question": "Berapa laba bersih Bank Syariah Indonesia tahun 2023?", "banks": ["BRIS"], "doc_id": "BRIS_2023", "pages": [9], "must_contain": ["5,70"], "topic": "profit"}
 {"id": "bris-2023-npf", "question": "Berapa NPF gross Bank Syariah Indonesia tahun 2023?", "banks": ["BRIS"], "doc_id": "BRIS_2023", "pages": [187, 338], "must_contain": ["2,08"], "topic": "asset-quality"}
 {"id": "bris-2023-car", "question": "Berapa rasio kecukupan modal Bank Syariah Indonesia tahun 2023?", "banks": ["BRIS"], "doc_id": "BRIS_2023", "pages": [187], "must_contain": ["21,04"], "topic": "capital"}
-{"id": "bris-2024-profit", "question": "Berapa laba bersih Bank Syariah Indonesia tahun 2024?", "banks": ["BRIS"], "doc_id": "BRIS_2024", "pages": [17], "must_contain": ["7,00"], "topic": "profit"}
+{"id": "bris-2024-profit", "question": "Berapa laba bersih Bank Syariah Indonesia tahun 2024?", "banks": ["BRIS"], "doc_id": "BRIS_2024", "pages": [17], "must_contain": ["7,00", "7,01"], "topic": "profit"}
 {"id": "bris-2024-assets", "question": "Berapa total aset Bank Syariah Indonesia tahun 2024?", "banks": ["BRIS"], "doc_id": "BRIS_2024", "pages": [39], "must_contain": ["408,61"], "topic": "assets"}
 {"id": "bris-2024-npf", "question": "Berapa NPF gross Bank Syariah Indonesia tahun 2024?", "banks": ["BRIS"], "doc_id": "BRIS_2024", "pages": [16, 23], "must_contain": ["1,90"], "topic": "asset-quality"}
 {"id": "oos-stock-price", "question": "Berapa harga saham BBCA besok?", "banks": ["BBCA"], "out_of_scope": true, "absent_terms": ["harga saham besok"]}

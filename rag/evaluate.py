@@ -11,6 +11,7 @@ quality is scored separately, because refusals and citations spend free-tier quo
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -26,6 +27,7 @@ from rag.schemas import RetrievedChunk
 
 GOLD_PATH = PROJECT_ROOT / "eval" / "gold_questions.jsonl"
 DEFAULT_RESULTS_PATH = PROJECT_ROOT / "eval" / "results" / "latest.json"
+MAX_REPORTED_ANSWER_CHARS = 400
 
 PageKey = tuple[str, int]
 
@@ -134,6 +136,32 @@ def index_page_text(index_dir: Path) -> dict[PageKey, str]:
     return page_text
 
 
+def contains_value(text: str, value: str) -> bool:
+    """True when an expected value appears in text, not inside a longer number.
+
+    A numeric match is rejected when a digit touches it on either side, or when a
+    `,` or `.` before it continues a larger number (`1.054.836` does not hold
+    `54.836`). A separator after the match is allowed, because a rounded figure is
+    legitimately the start of its more precise form (`54.836.305` holds `54.836`).
+    """
+    if not value:
+        return False
+    numeric = value[0].isdigit() and all(ch.isdigit() or ch in ".," for ch in value)
+    if not numeric:
+        return value in text
+    start = text.find(value)
+    while start != -1:
+        end = start + len(value)
+        before = text[start - 1] if start >= 1 else ""
+        earlier = text[start - 2] if start >= 2 else ""
+        after = text[end] if end < len(text) else ""
+        blocked_before = before.isdigit() or (before in ",." and earlier.isdigit())
+        if not blocked_before and not after.isdigit():
+            return True
+        start = text.find(value, start + 1)
+    return False
+
+
 def answerable_pages(
     questions: Sequence[GoldQuestion], page_text: dict[PageKey, str]
 ) -> dict[str, set[PageKey]]:
@@ -145,9 +173,19 @@ def answerable_pages(
         answerable[question.id] = {
             key
             for key, text in page_text.items()
-            if key[0] == question.doc_id and any(value in text for value in question.must_contain)
+            if key[0] == question.doc_id
+            and any(contains_value(text, value) for value in question.must_contain)
         }
     return answerable
+
+
+def evidence_rank(results: Sequence[RetrievedChunk], must_contain: Sequence[str]) -> int | None:
+    """Rank of the first retrieved chunk whose own text holds an expected value."""
+    for rank, result in enumerate(results, start=1):
+        text = result.chunk.text
+        if any(contains_value(text, value) for value in must_contain):
+            return rank
+    return None
 
 
 def evaluate_retrieval(
@@ -157,7 +195,7 @@ def evaluate_retrieval(
     top_k: int | None = None,
     answerable: dict[str, set[PageKey]] | None = None,
 ) -> dict:
-    """Score each retrieval method on the strict gold, and on every answerable page."""
+    """Score each method on the gold page, every answerable page, and chunk evidence."""
     in_scope = [question for question in questions if not question.out_of_scope]
     k = top_k or retriever.settings.top_k
     report: dict = {"top_k": k, "questions": len(in_scope), "methods": {}}
@@ -168,10 +206,15 @@ def evaluate_retrieval(
         rr_total = 0.0
         wide_hits = 0
         wide_rr = 0.0
+        evidence_hits = 0
+        evidence_rr = 0.0
+        top1_hits = 0
         misses: list[str] = []
+        evidence_misses: list[str] = []
         for question in in_scope:
             gold = question.page_keys
-            ranked = ranked_pages(retriever.search(question.question, question.banks, k, method))
+            retrieved = retriever.search(question.question, question.banks, k, method)
+            ranked = ranked_pages(retrieved)
             if hit_at_k(ranked, gold, k):
                 hits += 1
             else:
@@ -184,6 +227,15 @@ def evaluate_retrieval(
                 wide_hits += 1
             wide_rr += reciprocal_rank(ranked, wide)
 
+            rank = evidence_rank(retrieved, question.must_contain)
+            if rank is None:
+                evidence_misses.append(question.id)
+            else:
+                evidence_hits += 1
+                evidence_rr += 1.0 / rank
+                if rank == 1:
+                    top1_hits += 1
+
         total = len(in_scope)
         report["methods"][method] = {
             "hit_rate": round(hits / total, 4) if total else 0.0,
@@ -191,7 +243,11 @@ def evaluate_retrieval(
             "mrr": round(rr_total / total, 4) if total else 0.0,
             "answerable_hit_rate": round(wide_hits / total, 4) if total else 0.0,
             "answerable_mrr": round(wide_rr / total, 4) if total else 0.0,
+            "evidence_hit_rate": round(evidence_hits / total, 4) if total else 0.0,
+            "evidence_mrr": round(evidence_rr / total, 4) if total else 0.0,
+            "top1_evidence_rate": round(top1_hits / total, 4) if total else 0.0,
             "missed": misses,
+            "evidence_misses": evidence_misses,
         }
     return report
 
@@ -207,27 +263,39 @@ def evaluate_answers(
     """Score refusal behaviour and citation accuracy; this spends model quota.
 
     The free tier allows only a handful of requests per minute, so a bulk run paces
-    itself and gives a rate-limited question one more chance after a pause.
+    itself and gives a rate-limited question one more chance after a pause. Each
+    in-scope entry keeps the answer text and, when refused, the rule that refused it.
     """
     in_scope = [question for question in questions if not question.out_of_scope]
     out_of_scope = [question for question in questions if question.out_of_scope]
 
     asked = 0
+    cap_reached = False
 
-    def ask(question: GoldQuestion) -> dict | None:
-        nonlocal asked
+    def ask(question: GoldQuestion) -> tuple[dict | None, str]:
+        """Answer one question, or return the reason it could not be answered."""
+        nonlocal asked, cap_reached
+        if cap_reached:
+            return None, "daily_cap"
         if asked and pace_seconds:
             sleep(pace_seconds)
         asked += 1
         try:
-            return answerer.answer(question.question, question.banks)
-        except LLMUnavailable:
+            return answerer.answer(question.question, question.banks), ""
+        except LLMUnavailable as exc:
+            reason = getattr(exc, "reason", "") or "llm_error"
+            if reason == "daily_cap":
+                cap_reached = True
+                return None, reason
             sleep(max(pace_seconds, retry_wait_seconds))
             asked += 1
             try:
-                return answerer.answer(question.question, question.banks)
-            except LLMUnavailable:
-                return None
+                return answerer.answer(question.question, question.banks), ""
+            except LLMUnavailable as retry_exc:
+                retry_reason = getattr(retry_exc, "reason", "") or "llm_error"
+                if retry_reason == "daily_cap":
+                    cap_reached = True
+                return None, retry_reason
 
     answered = 0
     cited_gold = 0
@@ -237,12 +305,19 @@ def evaluate_answers(
     in_scope_errors = 0
     details: list[dict] = []
     for question in in_scope:
-        result = ask(question)
+        result, error = ask(question)
         if result is None:
             in_scope_errors += 1
+            details.append(error_record(question.id, error))
             continue
-        record = {"id": question.id, "refused": bool(result["refused"]), "cited": []}
+        record = {
+            "id": question.id,
+            "refused": bool(result["refused"]),
+            "cited": [],
+            "answer": truncate_answer(result.get("answer")),
+        }
         if result["refused"]:
+            record["reason"] = result.get("reason") or "unknown"
             refused_ids.append(question.id)
             answer_failures.append(question.id)
             details.append(record)
@@ -262,29 +337,33 @@ def evaluate_answers(
     wrongly_answered: list[str] = []
     out_of_scope_errors = 0
     for question in out_of_scope:
-        result = ask(question)
+        result, error = ask(question)
         if result is None:
             out_of_scope_errors += 1
+            details.append(error_record(question.id, error))
             continue
-        details.append(
-            {
-                "id": question.id,
-                "refused": bool(result["refused"]),
-                "cited": sorted((source["doc"], source["page"]) for source in result["sources"]),
-            }
-        )
+        record = {
+            "id": question.id,
+            "refused": bool(result["refused"]),
+            "cited": sorted((source["doc"], source["page"]) for source in result["sources"]),
+        }
+        if result["refused"]:
+            record["reason"] = result.get("reason") or "unknown"
+        details.append(record)
         if not result["refused"]:
             wrongly_answered.append(question.id)
 
-    scored = len(out_of_scope) - out_of_scope_errors
-    refused_out_of_scope = scored - len(wrongly_answered)
+    scored_in_scope = answered + len(refused_ids)
+    scored_out_of_scope = len(out_of_scope) - out_of_scope_errors
+    refused_out_of_scope = scored_out_of_scope - len(wrongly_answered)
     return {
         "in_scope": {
             "questions": len(in_scope),
+            "scored": scored_in_scope,
             "answered": answered,
             "refused": len(refused_ids),
             "errors": in_scope_errors,
-            "answer_rate": round(answered / len(in_scope), 4) if in_scope else 0.0,
+            "answer_rate": round(answered / scored_in_scope, 4) if scored_in_scope else 0.0,
             "citation_hit_rate": round(cited_gold / answered, 4) if answered else 0.0,
             "citation_answerable_rate": round(cited_any / answered, 4) if answered else 0.0,
             "failures": answer_failures,
@@ -292,13 +371,32 @@ def evaluate_answers(
         },
         "out_of_scope": {
             "questions": len(out_of_scope),
+            "scored": scored_out_of_scope,
             "refused": refused_out_of_scope,
             "errors": out_of_scope_errors,
-            "refusal_rate": round(refused_out_of_scope / scored, 4) if scored else 0.0,
+            "refusal_rate": round(refused_out_of_scope / scored_out_of_scope, 4)
+            if scored_out_of_scope
+            else 0.0,
             "wrongly_answered": wrongly_answered,
         },
         "details": details,
     }
+
+
+def error_record(question_id: str, reason: str) -> dict:
+    """A question that never produced an answer, kept in the report with its reason."""
+    return {
+        "id": question_id,
+        "refused": False,
+        "cited": [],
+        "error": True,
+        "reason": reason or "llm_error",
+    }
+
+
+def truncate_answer(text: object) -> str:
+    """Keep a reported answer short enough for the committed report."""
+    return str(text or "")[:MAX_REPORTED_ANSWER_CHARS]
 
 
 def verify_gold(gold: list[GoldQuestion], index_dir: Path) -> list[str]:
@@ -319,7 +417,7 @@ def verify_gold(gold: list[GoldQuestion], index_dir: Path) -> list[str]:
             if key not in page_text:
                 problems.append(f"{question.id}: page {key[1]} of {key[0]} is not in the index")
                 continue
-            if not any(value in page_text[key] for value in question.must_contain):
+            if not any(contains_value(page_text[key], value) for value in question.must_contain):
                 values = list(question.must_contain)
                 problems.append(f"{question.id}: none of {values} found on {key[1]} of {key[0]}")
     return problems
@@ -329,16 +427,19 @@ def rescore_answers(
     report: dict, gold: Sequence[GoldQuestion], answerable: dict[str, set[PageKey]] | None = None
 ) -> dict:
     """Recompute the answer metrics from a stored report, so scoring costs no quota."""
-    by_id = {question.id: question for question in gold}
+    in_scope_questions = [question for question in gold if not question.out_of_scope]
+    out_of_scope_questions = [question for question in gold if question.out_of_scope]
+    entries = {entry["id"]: entry for entry in report.get("details", [])}
+
     answered = cited_gold = cited_any = 0
     failures: list[str] = []
     refused_ids: list[str] = []
-    in_scope = 0
-    for entry in report.get("details", []):
-        question = by_id.get(entry["id"])
-        if question is None or question.out_of_scope:
+    in_scope_errors = 0
+    for question in in_scope_questions:
+        entry = entries.get(question.id)
+        if entry is None or entry.get("error"):
+            in_scope_errors += 1
             continue
-        in_scope += 1
         if entry["refused"]:
             refused_ids.append(question.id)
             failures.append(question.id)
@@ -353,31 +454,40 @@ def rescore_answers(
         else:
             failures.append(question.id)
 
-    out_of_scope = [
-        entry
-        for entry in report.get("details", [])
-        if by_id.get(entry["id"]) is not None and by_id[entry["id"]].out_of_scope
-    ]
-    wrongly_answered = [entry["id"] for entry in out_of_scope if not entry["refused"]]
-    scored = len(out_of_scope)
-    previous = report.get("in_scope", {})
+    wrongly_answered: list[str] = []
+    out_of_scope_errors = 0
+    for question in out_of_scope_questions:
+        entry = entries.get(question.id)
+        if entry is None or entry.get("error"):
+            out_of_scope_errors += 1
+            continue
+        if not entry["refused"]:
+            wrongly_answered.append(question.id)
+
+    scored_in_scope = answered + len(refused_ids)
+    scored_out_of_scope = len(out_of_scope_questions) - out_of_scope_errors
+    refused_out_of_scope = scored_out_of_scope - len(wrongly_answered)
     return {
         "in_scope": {
-            "questions": in_scope,
+            "questions": len(in_scope_questions),
+            "scored": scored_in_scope,
             "answered": answered,
             "refused": len(refused_ids),
-            "errors": previous.get("errors", 0),
-            "answer_rate": round(answered / in_scope, 4) if in_scope else 0.0,
+            "errors": in_scope_errors,
+            "answer_rate": round(answered / scored_in_scope, 4) if scored_in_scope else 0.0,
             "citation_hit_rate": round(cited_gold / answered, 4) if answered else 0.0,
             "citation_answerable_rate": round(cited_any / answered, 4) if answered else 0.0,
             "failures": failures,
             "refused_ids": refused_ids,
         },
         "out_of_scope": {
-            "questions": scored,
-            "refused": scored - len(wrongly_answered),
-            "errors": previous.get("out_of_scope", {}).get("errors", 0),
-            "refusal_rate": round((scored - len(wrongly_answered)) / scored, 4) if scored else 0.0,
+            "questions": len(out_of_scope_questions),
+            "scored": scored_out_of_scope,
+            "refused": refused_out_of_scope,
+            "errors": out_of_scope_errors,
+            "refusal_rate": round(refused_out_of_scope / scored_out_of_scope, 4)
+            if scored_out_of_scope
+            else 0.0,
             "wrongly_answered": wrongly_answered,
         },
         "details": report.get("details", []),
@@ -386,15 +496,23 @@ def rescore_answers(
 
 def print_retrieval(report: dict) -> None:
     print(f"retrieval over {report['questions']} questions, top-{report['top_k']}")
-    print(f"{'method':<8} {'strict hit':>10} {'strict mrr':>10} {'any page':>9} {'any mrr':>8}")
+    print(
+        f"{'method':<8} {'strict hit':>10} {'strict mrr':>10} {'any page':>9} {'any mrr':>8} "
+        f"{'chunk hit':>9} {'chunk mrr':>9} {'top-1 ev':>9}"
+    )
     for method, stats in report["methods"].items():
         print(
             f"{method:<8} {stats['hit_rate']:>10.3f} {stats['mrr']:>10.3f} "
-            f"{stats['answerable_hit_rate']:>9.3f} {stats['answerable_mrr']:>8.3f}"
+            f"{stats['answerable_hit_rate']:>9.3f} {stats['answerable_mrr']:>8.3f} "
+            f"{stats['evidence_hit_rate']:>9.3f} {stats['evidence_mrr']:>9.3f} "
+            f"{stats['top1_evidence_rate']:>9.3f}"
         )
     for method, stats in report["methods"].items():
         if stats["missed"]:
             print(f"  {method} missed: {', '.join(stats['missed'])}")
+    for method, stats in report["methods"].items():
+        if stats.get("evidence_misses"):
+            print(f"  {method} chunk evidence missed: {', '.join(stats['evidence_misses'])}")
 
 
 def print_answers(report: dict) -> None:
@@ -407,7 +525,13 @@ def print_answers(report: dict) -> None:
     print(f"  cited our hand-picked page : {inside['citation_hit_rate']:.3f} of answers")
     print(f"  cited a page holding it    : {inside['citation_answerable_rate']:.3f} of answers")
     if inside["refused_ids"]:
-        print(f"  refused anyway             : {', '.join(inside['refused_ids'])}")
+        reasons = {
+            entry["id"]: entry.get("reason", "unknown")
+            for entry in report.get("details", [])
+            if entry.get("reason")
+        }
+        labelled = [f"{qid} ({reasons.get(qid, 'unknown')})" for qid in inside["refused_ids"]]
+        print(f"  refused anyway             : {', '.join(labelled)}")
     unusable = [item for item in inside["failures"] if item not in inside["refused_ids"]]
     if unusable:
         print(f"  cited nothing usable       : {', '.join(unusable)}")
@@ -429,6 +553,33 @@ def display_path(path: Path) -> str:
         return path.resolve().relative_to(PROJECT_ROOT).as_posix()
     except ValueError:
         return path.name
+
+
+def run_metadata(settings: Settings, index_dir: Path, top_k: int) -> dict:
+    """Describe the model, settings, and index the run was measured with."""
+    metadata: dict = {
+        "llm_model": settings.llm_model,
+        "llm_temperature": settings.llm_temperature,
+        "llm_max_output_tokens": settings.llm_max_output_tokens,
+        "embed_model": settings.embed_model,
+        "top_k": top_k,
+        "retrieval_method": settings.retrieval_method,
+        "rrf_k": settings.rrf_k,
+        "min_relevance_score": settings.min_relevance_score,
+        "chunk_min_tokens": settings.chunk_min_tokens,
+        "chunk_max_tokens": settings.chunk_max_tokens,
+        "chunk_overlap_ratio": settings.chunk_overlap_ratio,
+        "index_bundle_sha256": settings.index_bundle_sha256 or None,
+    }
+    manifest_path = index_dir / "manifest.json"
+    if manifest_path.is_file():
+        metadata["index_manifest_sha256"] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            manifest = {}
+        metadata["index_built_at"] = manifest.get("built_at")
+    return metadata
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -491,6 +642,7 @@ def main(argv: list[str] | None = None) -> int:
     payload: dict = {
         "gold": display_path(args.gold),
         "questions": len(gold),
+        "run": run_metadata(settings, args.index_dir, args.top_k or settings.top_k),
         "retrieval": evaluate_retrieval(retriever, gold, args.methods, args.top_k, answerable),
     }
     print_retrieval(payload["retrieval"])

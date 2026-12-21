@@ -32,6 +32,10 @@ def test_copy_matches_the_specification() -> None:
     assert app.API_ERROR_MSG == (
         "Layanan AI sedang sibuk atau kuotanya habis. Coba lagi sebentar lagi."
     )
+    assert app.DAILY_CAP_MSG == "Kuota harian demo sudah habis, coba lagi besok."
+    assert app.PDF_PAGE_NOTE == (
+        "Nomor halaman merujuk ke halaman berkas PDF, bukan nomor halaman cetak di laporan."
+    )
     assert app.DISCLAIMER == (
         "Bukan nasihat keuangan. Jawaban bersumber dari laporan tahunan publik."
     )
@@ -63,7 +67,15 @@ def test_throttle_blocks_a_second_request_inside_the_window() -> None:
 
 
 def test_user_facing_copy_avoids_exclamation_marks_and_please() -> None:
-    for text in (app.REFUSAL, app.THROTTLE_MSG, app.API_ERROR_MSG, app.DISCLAIMER, app.EMPTY_STATE):
+    for text in (
+        app.REFUSAL,
+        app.THROTTLE_MSG,
+        app.API_ERROR_MSG,
+        app.DAILY_CAP_MSG,
+        app.DISCLAIMER,
+        app.EMPTY_STATE,
+        app.PDF_PAGE_NOTE,
+    ):
         assert "!" not in text
         assert "mohon" not in text.casefold()
 
