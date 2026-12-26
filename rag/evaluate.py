@@ -33,6 +33,19 @@ PageKey = tuple[str, int]
 
 
 @dataclass(frozen=True, slots=True)
+class GoldDoc:
+    """One document a multi-bank question expects an answer from."""
+
+    doc_id: str
+    pages: tuple[int, ...] = ()
+    must_contain: tuple[str, ...] = ()
+
+    @property
+    def page_keys(self) -> set[PageKey]:
+        return {(self.doc_id, page) for page in self.pages}
+
+
+@dataclass(frozen=True, slots=True)
 class GoldQuestion:
     """One judged question, with the pages a correct answer must cite."""
 
@@ -45,34 +58,65 @@ class GoldQuestion:
     absent_terms: tuple[str, ...] = ()
     topic: str | None = None
     out_of_scope: bool = False
+    docs: tuple[GoldDoc, ...] = ()
+    banks_expected: tuple[str, ...] = ()
+    retrieval_only: bool = False
+
+    @property
+    def targets(self) -> tuple[GoldDoc, ...]:
+        """The per-document pages this question expects, for single- or multi-bank rows."""
+        if self.docs:
+            return self.docs
+        if self.doc_id is None:
+            return ()
+        return (GoldDoc(self.doc_id, self.pages, self.must_contain),)
 
     @property
     def page_keys(self) -> set[PageKey]:
-        if self.doc_id is None:
-            return set()
-        return {(self.doc_id, page) for page in self.pages}
+        return set().union(*(target.page_keys for target in self.targets))
 
     @classmethod
     def from_dict(cls, row: dict) -> GoldQuestion:
         out_of_scope = bool(row.get("out_of_scope", False))
+        docs = tuple(
+            GoldDoc(
+                doc_id=item["doc_id"],
+                pages=tuple(int(page) for page in item.get("pages", [])),
+                must_contain=tuple(item.get("must_contain", [])),
+            )
+            for item in row.get("docs", [])
+        )
+        aggregate_values = tuple(dict.fromkeys(value for doc in docs for value in doc.must_contain))
+        aggregate_pages = tuple(dict.fromkeys(page for doc in docs for page in doc.pages))
         question = cls(
             id=row["id"],
             question=row["question"],
             banks=row.get("banks"),
             doc_id=row.get("doc_id"),
-            pages=tuple(int(page) for page in row.get("pages", [])),
-            must_contain=tuple(row.get("must_contain", [])),
+            pages=tuple(int(page) for page in row.get("pages", [])) or aggregate_pages,
+            must_contain=tuple(row.get("must_contain", [])) or aggregate_values,
             absent_terms=tuple(row.get("absent_terms", [])),
             topic=row.get("topic"),
             out_of_scope=out_of_scope,
+            docs=docs,
+            banks_expected=tuple(row.get("banks_expected", [])),
+            retrieval_only=bool(row.get("retrieval_only", False)),
         )
         if out_of_scope:
             return question
-        if not question.doc_id or not question.pages or not question.must_contain:
+        if not question.targets or any(
+            not target.doc_id or not target.pages or not target.must_contain
+            for target in question.targets
+        ):
             raise ValueError(f"gold question {question.id!r} needs doc_id, pages, and must_contain")
         unknown = [bank for bank in question.banks or [] if bank not in BANKS]
         if unknown:
             raise ValueError(f"gold question {question.id!r} names unknown bank(s) {unknown}")
+        unknown_expected = [bank for bank in question.banks_expected if bank not in BANKS]
+        if unknown_expected:
+            raise ValueError(
+                f"gold question {question.id!r} expects unknown bank(s) {unknown_expected}"
+            )
         return question
 
 
@@ -172,9 +216,10 @@ def answerable_pages(
             continue
         answerable[question.id] = {
             key
+            for target in question.targets
             for key, text in page_text.items()
-            if key[0] == question.doc_id
-            and any(contains_value(text, value) for value in question.must_contain)
+            if key[0] == target.doc_id
+            and any(contains_value(text, value) for value in target.must_contain)
         }
     return answerable
 
@@ -209,8 +254,11 @@ def evaluate_retrieval(
         evidence_hits = 0
         evidence_rr = 0.0
         top1_hits = 0
+        coverage_questions = 0
+        coverage_hits = 0
         misses: list[str] = []
         evidence_misses: list[str] = []
+        bank_misses: list[str] = []
         for question in in_scope:
             gold = question.page_keys
             retrieved = retriever.search(question.question, question.banks, k, method)
@@ -236,6 +284,14 @@ def evaluate_retrieval(
                 if rank == 1:
                     top1_hits += 1
 
+            expected = set(question.banks_expected)
+            if expected:
+                coverage_questions += 1
+                if expected <= {result.chunk.bank for result in retrieved}:
+                    coverage_hits += 1
+                else:
+                    bank_misses.append(question.id)
+
         total = len(in_scope)
         report["methods"][method] = {
             "hit_rate": round(hits / total, 4) if total else 0.0,
@@ -246,8 +302,13 @@ def evaluate_retrieval(
             "evidence_hit_rate": round(evidence_hits / total, 4) if total else 0.0,
             "evidence_mrr": round(evidence_rr / total, 4) if total else 0.0,
             "top1_evidence_rate": round(top1_hits / total, 4) if total else 0.0,
+            "bank_coverage_rate": round(coverage_hits / coverage_questions, 4)
+            if coverage_questions
+            else 0.0,
+            "bank_coverage_questions": coverage_questions,
             "missed": misses,
             "evidence_misses": evidence_misses,
+            "bank_misses": bank_misses,
         }
     return report
 
@@ -266,7 +327,11 @@ def evaluate_answers(
     itself and gives a rate-limited question one more chance after a pause. Each
     in-scope entry keeps the answer text and, when refused, the rule that refused it.
     """
-    in_scope = [question for question in questions if not question.out_of_scope]
+    in_scope = [
+        question
+        for question in questions
+        if not question.out_of_scope and not question.retrieval_only
+    ]
     out_of_scope = [question for question in questions if question.out_of_scope]
 
     asked = 0
@@ -394,9 +459,35 @@ def error_record(question_id: str, reason: str) -> dict:
     }
 
 
+def _clean_cut(candidate: str) -> tuple[str, bool]:
+    """Drop an unfinished bracketed citation; say whether anything was removed."""
+    open_index = candidate.rfind("[")
+    close_index = candidate.rfind("]")
+    if open_index > close_index:
+        return candidate[:open_index].rstrip(), True
+    return candidate.rstrip(), False
+
+
 def truncate_answer(text: object) -> str:
-    """Keep a reported answer short enough for the committed report."""
-    return str(text or "")[:MAX_REPORTED_ANSWER_CHARS]
+    """Keep a reported answer short, cutting at a word and citation boundary."""
+    value = str(text or "")
+    limit = MAX_REPORTED_ANSWER_CHARS
+    if len(value) < limit:
+        cut, trimmed = _clean_cut(value)
+        return cut + "…" if trimmed else cut
+    if len(value) == limit:
+        cut, trimmed = _clean_cut(value)
+        if trimmed:
+            return cut + "…"
+        if cut.endswith((".", "!", "?", "…")):
+            return cut
+        candidate = cut[: limit - 1]
+    else:
+        candidate, _ = _clean_cut(value[: limit - 1])
+
+    if " " in candidate:
+        candidate = candidate[: candidate.rfind(" ")].rstrip()
+    return candidate + "…"
 
 
 def verify_gold(gold: list[GoldQuestion], index_dir: Path) -> list[str]:
@@ -413,13 +504,19 @@ def verify_gold(gold: list[GoldQuestion], index_dir: Path) -> list[str]:
                         f"{question.id}: marked out of scope but the documents mention {term!r}"
                     )
             continue
-        for key in sorted(question.page_keys):
-            if key not in page_text:
-                problems.append(f"{question.id}: page {key[1]} of {key[0]} is not in the index")
-                continue
-            if not any(contains_value(page_text[key], value) for value in question.must_contain):
-                values = list(question.must_contain)
-                problems.append(f"{question.id}: none of {values} found on {key[1]} of {key[0]}")
+        for target in question.targets:
+            for page in sorted(target.pages):
+                key = (target.doc_id, page)
+                if key not in page_text:
+                    problems.append(
+                        f"{question.id}: page {page} of {target.doc_id} is not in the index"
+                    )
+                    continue
+                if not any(contains_value(page_text[key], value) for value in target.must_contain):
+                    values = list(target.must_contain)
+                    problems.append(
+                        f"{question.id}: none of {values} found on {page} of {target.doc_id}"
+                    )
     return problems
 
 
@@ -427,7 +524,9 @@ def rescore_answers(
     report: dict, gold: Sequence[GoldQuestion], answerable: dict[str, set[PageKey]] | None = None
 ) -> dict:
     """Recompute the answer metrics from a stored report, so scoring costs no quota."""
-    in_scope_questions = [question for question in gold if not question.out_of_scope]
+    in_scope_questions = [
+        question for question in gold if not question.out_of_scope and not question.retrieval_only
+    ]
     out_of_scope_questions = [question for question in gold if question.out_of_scope]
     entries = {entry["id"]: entry for entry in report.get("details", [])}
 
@@ -498,14 +597,14 @@ def print_retrieval(report: dict) -> None:
     print(f"retrieval over {report['questions']} questions, top-{report['top_k']}")
     print(
         f"{'method':<8} {'strict hit':>10} {'strict mrr':>10} {'any page':>9} {'any mrr':>8} "
-        f"{'chunk hit':>9} {'chunk mrr':>9} {'top-1 ev':>9}"
+        f"{'chunk hit':>9} {'chunk mrr':>9} {'top-1 ev':>9} {'bank cov':>9}"
     )
     for method, stats in report["methods"].items():
         print(
             f"{method:<8} {stats['hit_rate']:>10.3f} {stats['mrr']:>10.3f} "
             f"{stats['answerable_hit_rate']:>9.3f} {stats['answerable_mrr']:>8.3f} "
             f"{stats['evidence_hit_rate']:>9.3f} {stats['evidence_mrr']:>9.3f} "
-            f"{stats['top1_evidence_rate']:>9.3f}"
+            f"{stats['top1_evidence_rate']:>9.3f} {stats['bank_coverage_rate']:>9.3f}"
         )
     for method, stats in report["methods"].items():
         if stats["missed"]:
@@ -513,6 +612,9 @@ def print_retrieval(report: dict) -> None:
     for method, stats in report["methods"].items():
         if stats.get("evidence_misses"):
             print(f"  {method} chunk evidence missed: {', '.join(stats['evidence_misses'])}")
+    for method, stats in report["methods"].items():
+        if stats.get("bank_misses"):
+            print(f"  {method} bank coverage missed: {', '.join(stats['bank_misses'])}")
 
 
 def print_answers(report: dict) -> None:
@@ -569,6 +671,9 @@ def run_metadata(settings: Settings, index_dir: Path, top_k: int) -> dict:
         "chunk_min_tokens": settings.chunk_min_tokens,
         "chunk_max_tokens": settings.chunk_max_tokens,
         "chunk_overlap_ratio": settings.chunk_overlap_ratio,
+        "max_context_chars": settings.max_context_chars,
+        "context_chunk_budget": settings.context_chunk_budget,
+        "index_version": settings.index_version,
         "index_bundle_sha256": settings.index_bundle_sha256 or None,
     }
     manifest_path = index_dir / "manifest.json"
@@ -628,7 +733,12 @@ def main(argv: list[str] | None = None) -> int:
             for problem in problems:
                 print(problem, file=sys.stderr)
             return 1
-        checked = sum(len(question.pages) for question in gold if not question.out_of_scope)
+        checked = sum(
+            len(target.pages)
+            for question in gold
+            if not question.out_of_scope
+            for target in question.targets
+        )
         print(f"gold set is consistent: {len(gold)} questions, {checked} pages checked")
         return 0
 

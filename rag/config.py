@@ -32,11 +32,11 @@ BANK_NAMES: dict[str, str] = {
 # the filter, repeating its name in the query only pulls lexical matches away from
 # the passage that holds the answer, so these are removed before searching.
 BANK_ALIASES: dict[str, tuple[str, ...]] = {
-    "BBCA": ("bca", "bank central asia", "bank bca"),
-    "BBRI": ("bri", "bank rakyat indonesia", "bank bri"),
-    "BMRI": ("mandiri", "bank mandiri"),
-    "BBNI": ("bni", "bank negara indonesia", "bank bni"),
-    "BRIS": ("bsi", "bris", "bank syariah indonesia", "bank bsi"),
+    "BBCA": ("bbca", "bca", "bank central asia", "bank bca"),
+    "BBRI": ("bbri", "bri", "bank rakyat indonesia", "bank bri"),
+    "BMRI": ("bmri", "mandiri", "bank mandiri"),
+    "BBNI": ("bbni", "bni", "bank negara indonesia", "bank bni"),
+    "BRIS": ("bris", "bsi", "bank syariah indonesia", "bank bsi"),
 }
 
 EMBED_MODEL = "intfloat/multilingual-e5-small"
@@ -128,7 +128,9 @@ class Settings:
     llm_timeout_seconds: float = 45.0
     llm_retry_attempts: int = 1
     llm_retry_backoff_seconds: float = 1.0
-    max_context_chars: int = 14000
+    max_context_chars: int = 20000
+    context_chunk_budget: int = 12
+    index_version: int = 1
     min_relevance_score: float = 0.0
 
     def __post_init__(self) -> None:
@@ -163,6 +165,10 @@ class Settings:
             raise ValueError("LLM_RETRY_BACKOFF_SECONDS must be >= 0")
         if self.max_context_chars < 1:
             raise ValueError("MAX_CONTEXT_CHARS must be positive")
+        if self.context_chunk_budget < 1:
+            raise ValueError("CONTEXT_CHUNK_BUDGET must be positive")
+        if self.index_version < 1:
+            raise ValueError("INDEX_VERSION must be positive")
         if self.min_relevance_score < 0:
             raise ValueError("MIN_RELEVANCE_SCORE must be >= 0")
 
@@ -194,6 +200,17 @@ class Settings:
             llm_timeout_seconds=_as_float("LLM_TIMEOUT_SECONDS", 45.0),
             llm_retry_attempts=_as_int("LLM_RETRY_ATTEMPTS", 1),
             llm_retry_backoff_seconds=_as_float("LLM_RETRY_BACKOFF_SECONDS", 1.0),
-            max_context_chars=_as_int("MAX_CONTEXT_CHARS", 14000),
+            max_context_chars=_as_int("MAX_CONTEXT_CHARS", 20000),
+            context_chunk_budget=_as_int("CONTEXT_CHUNK_BUDGET", 12),
+            index_version=_as_int("INDEX_VERSION", 1),
             min_relevance_score=_as_float("MIN_RELEVANCE_SCORE", 0.0),
         )
+
+
+def chunking_signature(settings: Settings) -> dict[str, float | int]:
+    """The chunking parameters an index must have been built with."""
+    return {
+        "min_tokens": settings.chunk_min_tokens,
+        "max_tokens": settings.chunk_max_tokens,
+        "overlap_ratio": settings.chunk_overlap_ratio,
+    }

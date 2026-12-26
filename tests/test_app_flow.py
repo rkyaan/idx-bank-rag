@@ -107,6 +107,19 @@ def test_an_example_button_answers_and_lists_the_sources(chat) -> None:
     assert any(caption.value == app_module.PDF_PAGE_NOTE for caption in app.caption)
 
 
+def test_a_second_followup_keeps_the_resolved_subject(chat) -> None:
+    app, calls = chat
+    banks = ["BBCA", "BBRI", "BMRI", "BBNI", "BRIS"]
+
+    ask(app, "Berapa laba bersih BCA 2024?")
+    ask(app, "kalau 2023?")
+    ask(app, "kalau 2024?")
+
+    assert calls[1] == ("Berapa laba bersih BCA 2023?", banks)
+    assert calls[2] == ("Berapa laba bersih BCA 2024?", banks)
+    assert app.session_state["messages"][4]["content"] == "kalau 2024?"
+
+
 def test_a_typed_question_uses_the_selected_banks(chat) -> None:
     app, calls = chat
 
@@ -114,6 +127,24 @@ def test_a_typed_question_uses_the_selected_banks(chat) -> None:
     ask(app, "Bagaimana rasio NPL?")
 
     assert calls == [("Bagaimana rasio NPL?", ["BBRI", "BMRI"])]
+
+
+def test_a_year_followup_reuses_the_previous_subject(chat) -> None:
+    app, calls = chat
+
+    ask(app, "Berapa laba bersih BCA 2024?")
+    ask(app, "kalau 2023?")
+
+    assert calls[0] == (
+        "Berapa laba bersih BCA 2024?",
+        ["BBCA", "BBRI", "BMRI", "BBNI", "BRIS"],
+    )
+    assert calls[1] == (
+        "Berapa laba bersih BCA 2023?",
+        ["BBCA", "BBRI", "BMRI", "BBNI", "BRIS"],
+    )
+    assert app.session_state["messages"][0]["content"] == "Berapa laba bersih BCA 2024?"
+    assert app.session_state["messages"][2]["content"] == "kalau 2023?"
 
 
 def test_the_chat_flow_does_not_depend_on_llm_environment_variables(
@@ -230,6 +261,13 @@ def test_a_daily_cap_stops_before_the_model_is_called() -> None:
                     ),
                     score=0.03,
                 )
+            ]
+
+        def page_chunks(self, doc_id: str, page: int) -> list[Chunk]:
+            return [
+                result.chunk
+                for result in self.search("")
+                if result.chunk.doc_id == doc_id and result.chunk.page == page
             ]
 
     model = CountingModel()

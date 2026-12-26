@@ -20,6 +20,7 @@ from rank_bm25 import BM25Okapi
 
 from rag.config import BANK_ALIASES, BANKS, QUERY_EXPANSIONS, Settings
 from rag.embeddings import Embedder
+from rag.index_bundle import IndexUnavailable, manifest_problems
 from rag.schemas import Chunk, RetrievedChunk
 
 WORD_PATTERN = re.compile(r"\w+")
@@ -62,6 +63,45 @@ def mentioned_years(query: str, available: set[int]) -> set[int]:
     return {int(year) for year in YEAR_PATTERN.findall(query) if int(year) in available}
 
 
+def named_banks(query: str, banks: Sequence[str]) -> set[str]:
+    """Selected banks the question names by alias."""
+    folded = query.casefold()
+    return {
+        bank
+        for bank in banks
+        if any(
+            re.search(rf"\b{re.escape(alias)}\b", folded) for alias in BANK_ALIASES.get(bank, ())
+        )
+    }
+
+
+def interleave_by_bank(
+    picked: list[tuple[str, float]],
+    bank_of: dict[str, str],
+    banks: Sequence[str],
+    limit: int,
+) -> list[tuple[str, float]]:
+    """Round-robin the ranked hits across banks, so no single bank fills the context."""
+    buckets: dict[str, list[tuple[str, float]]] = {bank: [] for bank in banks}
+    for item in picked:
+        bank = bank_of.get(item[0])
+        if bank in buckets:
+            buckets[bank].append(item)
+
+    merged: list[tuple[str, float]] = []
+    while len(merged) < limit:
+        progressed = False
+        for bank in banks:
+            if len(merged) >= limit:
+                break
+            if buckets[bank]:
+                merged.append(buckets[bank].pop(0))
+                progressed = True
+        if not progressed:
+            break
+    return merged
+
+
 def reciprocal_rank_fusion(rankings: list[list[str]], k: int = 60) -> list[tuple[str, float]]:
     """Merge ranked id lists by rank position, not by raw score."""
     scores: dict[str, float] = {}
@@ -87,6 +127,10 @@ class Retriever:
         self.settings = settings
 
         self._by_id = {chunk.chunk_id: chunk for chunk in chunks}
+        self._bank_by_id = {chunk.chunk_id: chunk.bank for chunk in chunks}
+        self._page_chunks: dict[tuple[str, int], list[Chunk]] = {}
+        for chunk in chunks:
+            self._page_chunks.setdefault((chunk.doc_id, chunk.page), []).append(chunk)
         self._positions: dict[str, list[int]] = {}
         self._years: dict[str, set[int]] = {}
         for position, chunk in enumerate(chunks):
@@ -108,6 +152,10 @@ class Retriever:
     def available_banks(self) -> list[str]:
         return [bank for bank in BANKS if bank in self.indexes]
 
+    def page_chunks(self, doc_id: str, page: int) -> list[Chunk]:
+        """Every chunk of one page, in index order, so context can add siblings."""
+        return list(self._page_chunks.get((doc_id, page), []))
+
     @classmethod
     def from_index(
         cls, index_dir: Path, settings: Settings, embedder: Embedder | None = None
@@ -117,6 +165,9 @@ class Retriever:
             raise FileNotFoundError(
                 f"No index found at {chunks_path}. Run python -m rag.ingest first."
             )
+        problems = manifest_problems(index_dir, settings)
+        if problems:
+            raise IndexUnavailable("Index is incompatible with this code: " + "; ".join(problems))
 
         chunks = [
             Chunk.from_dict(json.loads(line))
@@ -162,19 +213,23 @@ class Retriever:
             else []
         )
         if mode == "vector":
-            picked = dense[:limit]
+            picked = dense
         elif mode == "bm25":
-            picked = self._sparse(expanded, selected, candidates, years)[:limit]
+            picked = self._sparse(expanded, selected, candidates, years)
         else:
             sparse = self._sparse(expanded, selected, candidates, years)
             if not dense:
-                picked = sparse[:limit]
+                picked = sparse
             else:
-                fused = reciprocal_rank_fusion(
+                picked = reciprocal_rank_fusion(
                     [[chunk_id for chunk_id, _ in dense], [chunk_id for chunk_id, _ in sparse]],
                     self.settings.rrf_k,
                 )
-                picked = fused[:limit]
+
+        if len(selected) > 1 and not named_banks(query, selected):
+            picked = interleave_by_bank(picked, self._bank_by_id, selected, limit)
+        else:
+            picked = picked[:limit]
 
         return [
             RetrievedChunk(chunk=self._by_id[chunk_id], score=score)

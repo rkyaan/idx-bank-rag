@@ -18,11 +18,21 @@ from rag.generator import REFUSAL_TEXT, GeminiClient, Generator, LLMUnavailable,
 from rag.retriever import Retriever
 from rag.schemas import RetrievedChunk
 
-CITATION_PATTERN = re.compile(r"\[\s*([A-Za-z]{2,5}_\d{4})\s*,\s*hlm\.?\s*(\d+)\s*\]")
+CITATION_DOC_PATTERN = re.compile(r"\b([A-Za-z]{2,5}_\d{4})\b")
+CITATION_BRACKET_PATTERN = re.compile(r"\[[^\[\]]*\]")
+EMPTY_BRACKET_PATTERN = re.compile(r"\[\s*\]")
+NESTED_BRACKET_PATTERN = re.compile(r"\[\s*(\[[^\[\]]+\])\s*\]")
+CITATION_MARKER_PATTERN = re.compile(r"\b(?:hlm|hal|halaman|pdf)\b", re.IGNORECASE)
+UNCLOSED_CITATION_PATTERN = re.compile(
+    r"\[[^\[\]]*(?:[A-Za-z]{2,5}_\d{4}|\b(?:hlm|hal|halaman|pdf)\b)[^\[\]]*(?=$|\[)",
+    re.IGNORECASE,
+)
+PAGE_TOKEN_PATTERN = re.compile(r"(\d{1,4})\s*[-–]\s*(\d{1,4})|(\d{1,4})")
 DOUBLED_SPACES = re.compile(r"[ \t]{2,}")
 SPACE_BEFORE_PUNCTUATION = re.compile(r"\s+([.,;:])")
 REFUSAL_PREFIX = "informasi itu tidak ada"
 ANSWER_PREFIX = re.compile(r"^\s*(jawaban|answer)\s*:\s*", re.IGNORECASE)
+MAX_PAGES_PER_CITATION = 20
 
 # Why a question was refused. Every refusal names one of these, so an evaluation
 # report can say whether retrieval, the model, or the daily cap ended the attempt.
@@ -42,6 +52,35 @@ PROMPT_TEMPLATE = """KUTIPAN:
 PERTANYAAN: {question}
 
 JAWABAN:"""
+
+
+def expand_context(
+    results: list[RetrievedChunk], retriever: Retriever, budget: int
+) -> list[RetrievedChunk]:
+    """Add the other chunks of each selected page, keeping the top results first.
+
+    A page can be represented by several chunks, and the answer may sit in a sibling
+    that did not win the ranking. All original results are kept before any sibling is
+    added, so the top-k selection is never displaced by expansion.
+    """
+    expanded: list[RetrievedChunk] = []
+    seen: set[str] = set()
+    for result in results:
+        if len(expanded) >= budget:
+            break
+        if result.chunk.chunk_id not in seen:
+            expanded.append(result)
+            seen.add(result.chunk.chunk_id)
+
+    for result in results:
+        for chunk in retriever.page_chunks(result.chunk.doc_id, result.chunk.page):
+            if len(expanded) >= budget:
+                return expanded
+            if chunk.chunk_id in seen:
+                continue
+            expanded.append(RetrievedChunk(chunk=chunk, score=result.score))
+            seen.add(chunk.chunk_id)
+    return expanded
 
 
 def build_prompt(question: str, results: list[RetrievedChunk], max_context_chars: int) -> str:
@@ -74,12 +113,34 @@ def is_refusal(text: str) -> bool:
     )
 
 
+def _pages_in(spec: str) -> list[int]:
+    """Page numbers in a citation segment, including inclusive ranges."""
+    pages: list[int] = []
+    for match in PAGE_TOKEN_PATTERN.finditer(spec):
+        first, last, single = match.groups()
+        if single is not None:
+            candidates = [int(single)]
+        else:
+            start, end = int(first), int(last)
+            if start > end or end - start > MAX_PAGES_PER_CITATION:
+                candidates = [start, end]
+            else:
+                candidates = list(range(start, end + 1))
+        for page in candidates:
+            if page not in pages:
+                pages.append(page)
+    return pages
+
+
 def validate_answer(
     raw: str, results: list[RetrievedChunk]
 ) -> tuple[str, list[RetrievedChunk], str | None]:
     """Strip citations the model invented, then report which passages it used.
 
-    The third value is the refusal reason, or None when the answer passed.
+    A bracket may hold several pages, several documents, or a page range. Every page
+    is checked against the retrieved passages; invalid pages are dropped and a bracket
+    left with no valid pages is removed, so a malformed citation is never printed
+    unvalidated. The third value is the refusal reason, or None when the answer passed.
     """
     allowed: dict[tuple[str, int], RetrievedChunk] = {
         (result.chunk.doc_id.upper(), result.chunk.page): result for result in results
@@ -87,15 +148,52 @@ def validate_answer(
     cited: list[RetrievedChunk] = []
 
     def replace(match: re.Match[str]) -> str:
-        key = (match.group(1).upper(), int(match.group(2)))
-        result = allowed.get(key)
-        if result is None:
-            return ""
-        if result not in cited:
-            cited.append(result)
-        return f"[{key[0]}, hlm. {key[1]}]"
+        content = match.group(0)[1:-1]
+        docs = list(CITATION_DOC_PATTERN.finditer(content))
+        if not docs:
+            return "" if CITATION_MARKER_PATTERN.search(content) else match.group(0)
 
-    text = normalize_answer(CITATION_PATTERN.sub(replace, raw))
+        accepted: dict[str, list[int]] = {}
+        for index, doc_match in enumerate(docs):
+            doc = doc_match.group(1).upper()
+            end = docs[index + 1].start() if index + 1 < len(docs) else len(content)
+            for page in _pages_in(content[doc_match.end() : end]):
+                result = allowed.get((doc, page))
+                if result is None:
+                    continue
+                if result not in cited:
+                    cited.append(result)
+                pages = accepted.setdefault(doc, [])
+                if page not in pages:
+                    pages.append(page)
+
+        if not accepted:
+            return ""
+        return (
+            "["
+            + "; ".join(
+                f"{doc}, hlm. {', '.join(str(page) for page in pages)}"
+                for doc, pages in accepted.items()
+            )
+            + "]"
+        )
+
+    text = raw
+    for _ in range(10):
+        updated = CITATION_BRACKET_PATTERN.sub(replace, text)
+        updated = EMPTY_BRACKET_PATTERN.sub("", updated)
+        updated = NESTED_BRACKET_PATTERN.sub(r"\1", updated)
+        if updated == text:
+            break
+        text = updated
+    while True:
+        cleaned = UNCLOSED_CITATION_PATTERN.sub("", text)
+        cleaned = EMPTY_BRACKET_PATTERN.sub("", cleaned)
+        if cleaned == text:
+            break
+        text = cleaned
+
+    text = normalize_answer(text)
     if is_refusal(text):
         return REFUSAL_TEXT, [], "model_refusal"
     if not cited:
@@ -130,7 +228,11 @@ class Answerer:
         if not results:
             return refusal("below_relevance_floor")
 
-        prompt = build_prompt(question, results, self.settings.max_context_chars)
+        prompt = build_prompt(
+            question,
+            expand_context(results, self.retriever, self.settings.context_chunk_budget),
+            self.settings.max_context_chars,
+        )
         answer, cited, reason = validate_answer(self.generator.generate(prompt), results)
         if reason is not None:
             return refusal(reason)

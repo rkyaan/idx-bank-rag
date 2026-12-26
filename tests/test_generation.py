@@ -14,7 +14,7 @@ from rag.generator import (
     LLMUnavailable,
     with_retry,
 )
-from rag.pipeline import Answerer, build_prompt, is_refusal, validate_answer
+from rag.pipeline import Answerer, build_prompt, expand_context, is_refusal, validate_answer
 from rag.schemas import Chunk, RetrievedChunk
 
 
@@ -44,17 +44,25 @@ class StubRetriever:
         self.calls.append((query, banks))
         return list(self.results)
 
+    def page_chunks(self, doc_id: str, page: int) -> list[Chunk]:
+        return [
+            result.chunk
+            for result in self.results
+            if result.chunk.doc_id == doc_id and result.chunk.page == page
+        ]
+
 
 def make_result(
     doc_id: str = "BBCA_2024",
     page: int = 112,
     text: str = "Laba bersih tumbuh 12,7 persen menjadi Rp54,8 triliun.",
     score: float = 0.03,
+    chunk_index: int = 1,
 ) -> RetrievedChunk:
     bank, year = doc_id.split("_")
     return RetrievedChunk(
         chunk=Chunk(
-            chunk_id=f"{doc_id}-p{page:04d}-c1",
+            chunk_id=f"{doc_id}-p{page:04d}-c{chunk_index}",
             doc_id=doc_id,
             bank=bank,
             year=int(year),
@@ -79,6 +87,65 @@ def make_answerer(
         retriever, Generator(model, settings, today=lambda: today or date(2026, 1, 1)), settings
     )
     return answerer, model, retriever
+
+
+class PageRetriever:
+    """Returns a fixed sibling list per page, for context expansion tests."""
+
+    def __init__(self, pages: dict[tuple[str, int], list[Chunk]]) -> None:
+        self.pages = pages
+
+    def page_chunks(self, doc_id: str, page: int) -> list[Chunk]:
+        return list(self.pages.get((doc_id, page), []))
+
+
+def test_expand_context_keeps_every_top_result_before_siblings() -> None:
+    first = make_result(page=112)
+    second = make_result(page=113)
+    sibling_112 = make_result(page=112, text="Potongan lain di halaman 112.", chunk_index=2)
+    sibling_113 = make_result(page=113, text="Potongan lain di halaman 113.", chunk_index=2)
+    retriever = PageRetriever(
+        {
+            ("BBCA_2024", 112): [first.chunk, sibling_112.chunk],
+            ("BBCA_2024", 113): [second.chunk, sibling_113.chunk],
+        }
+    )
+
+    expanded = expand_context([first, second], retriever, 4)
+
+    assert [result.chunk.chunk_id for result in expanded] == [
+        first.chunk.chunk_id,
+        second.chunk.chunk_id,
+        sibling_112.chunk.chunk_id,
+        sibling_113.chunk.chunk_id,
+    ]
+
+
+def test_expand_context_respects_the_chunk_budget() -> None:
+    first = make_result(page=112)
+    sibling = make_result(page=112, chunk_index=2)
+    retriever = PageRetriever({("BBCA_2024", 112): [first.chunk, sibling.chunk]})
+
+    assert [result.chunk.chunk_id for result in expand_context([first], retriever, 1)] == [
+        first.chunk.chunk_id
+    ]
+    assert [result.chunk.chunk_id for result in expand_context([first], retriever, 2)] == [
+        first.chunk.chunk_id,
+        sibling.chunk.chunk_id,
+    ]
+
+
+def test_expanded_context_reaches_the_prompt_with_page_labels() -> None:
+    first = make_result(page=112)
+    sibling = make_result(page=112, text="Laba bersih Rp54,8 triliun.", chunk_index=2)
+    retriever = PageRetriever({("BBCA_2024", 112): [first.chunk, sibling.chunk]})
+
+    prompt = build_prompt(
+        "Berapa laba bersih?", expand_context([first], retriever, 3), max_context_chars=5000
+    )
+
+    assert "[BBCA_2024, hlm. 112]" in prompt
+    assert "Laba bersih Rp54,8 triliun." in prompt
 
 
 def test_grounded_answer_keeps_its_citation() -> None:
@@ -305,6 +372,178 @@ def test_validate_answer_names_the_reason_a_reply_cannot_be_used() -> None:
     assert refused[2] == "model_refusal"
     assert invented[2] == "invalid_or_missing_citation"
     assert accepted[2] is None
+
+
+def test_multi_page_bracket_is_accepted_when_every_page_was_retrieved() -> None:
+    results = [make_result(page=112), make_result(page=113)]
+
+    answer, cited, reason = validate_answer("Naik [BBCA_2024, hlm. 112, 113].", results)
+
+    assert reason is None
+    assert "[BBCA_2024, hlm. 112, 113]" in answer
+    assert [result.chunk.page for result in cited] == [112, 113]
+
+
+def test_multi_page_bracket_drops_pages_that_were_not_retrieved() -> None:
+    results = [make_result(page=112)]
+
+    answer, cited, reason = validate_answer("Naik [BBCA_2024, hlm. 112, 999].", results)
+
+    assert reason is None
+    assert "[BBCA_2024, hlm. 112]" in answer
+    assert "999" not in answer
+    assert [result.chunk.page for result in cited] == [112]
+
+
+def test_a_multi_page_bracket_with_no_retrieved_page_is_refused() -> None:
+    results = [make_result(page=112)]
+
+    answer, cited, reason = validate_answer("Naik [BBCA_2024, hlm. 998, 999].", results)
+
+    assert reason == "invalid_or_missing_citation"
+    assert answer == REFUSAL_TEXT
+    assert cited == []
+
+
+def test_a_page_range_is_expanded_before_validation() -> None:
+    results = [make_result(page=112), make_result(page=113)]
+
+    answer, cited, reason = validate_answer("Naik [BBCA_2024, hlm. 112-113].", results)
+
+    assert reason is None
+    assert "[BBCA_2024, hlm. 112, 113]" in answer
+    assert [result.chunk.page for result in cited] == [112, 113]
+
+
+def test_citation_markers_are_case_insensitive_and_allow_pdf() -> None:
+    results = [make_result(page=112)]
+
+    answer, cited, reason = validate_answer("Naik [BBCA_2024, Hal. PDF 112].", results)
+
+    assert reason is None
+    assert "[BBCA_2024, hlm. 112]" in answer
+    assert [result.chunk.page for result in cited] == [112]
+
+
+def test_semicolon_separated_entries_are_validated_one_by_one() -> None:
+    results = [make_result(page=112), make_result(page=113)]
+
+    answer, cited, reason = validate_answer(
+        "Naik [BBCA_2024, hlm. 112; BBCA_2024, hlm. 113].", results
+    )
+
+    assert reason is None
+    assert "[BBCA_2024, hlm. 112, 113]" in answer
+    assert [result.chunk.page for result in cited] == [112, 113]
+
+
+def test_an_unretrieved_entry_inside_a_semicolon_bracket_is_stripped() -> None:
+    results = [make_result(page=112)]
+
+    answer, cited, reason = validate_answer(
+        "Naik [BBCA_2024, hlm. 112; BBCA_2024, hlm. 999].", results
+    )
+
+    assert reason is None
+    assert "[BBCA_2024, hlm. 112]" in answer
+    assert "[BBCA_2024, hlm. 999]" not in answer
+    assert [result.chunk.page for result in cited] == [112]
+
+
+def test_a_bracket_with_a_document_but_no_page_is_stripped() -> None:
+    results = [make_result(page=112)]
+
+    answer, cited, reason = validate_answer(
+        "Naik [BBCA_2024, hlm. 112] karena [BBCA_2024].", results
+    )
+
+    assert reason is None
+    assert "karena [BBCA_2024]" not in answer
+    assert answer.endswith("karena.")
+    assert [result.chunk.page for result in cited] == [112]
+
+
+def test_a_bracket_with_a_page_marker_but_no_document_is_stripped() -> None:
+    results = [make_result(page=112)]
+
+    answer, cited, reason = validate_answer(
+        "Naik [BBCA_2024, hlm. 112] menurut [hlm. 999].", results
+    )
+
+    assert reason is None
+    assert "[hlm. 999]" not in answer
+    assert answer.endswith("menurut.")
+    assert [result.chunk.page for result in cited] == [112]
+
+
+def test_an_unclosed_citation_is_stripped_even_with_a_valid_one_before_it() -> None:
+    results = [make_result(doc_id="BMRI_2023", page=9)]
+
+    answer, cited, reason = validate_answer(
+        "Naik [BMRI_2023, hlm. 9] [BMRI_2023, hlm. 999", results
+    )
+
+    assert reason is None
+    assert "999" not in answer
+    assert answer == "Naik [BMRI_2023, hlm. 9]"
+    assert [result.chunk.page for result in cited] == [9]
+
+
+def test_an_unclosed_citation_after_a_period_is_stripped() -> None:
+    results = [make_result(doc_id="BMRI_2023", page=9)]
+
+    answer, cited, reason = validate_answer(
+        "Naik [BMRI_2023, hlm. 9]. [BMRI_2023, hlm. 999", results
+    )
+
+    assert reason is None
+    assert "999" not in answer
+    assert answer == "Naik [BMRI_2023, hlm. 9]."
+    assert [result.chunk.page for result in cited] == [9]
+
+
+def test_an_unclosed_invalid_citation_alone_causes_a_refusal() -> None:
+    results = [make_result(doc_id="BMRI_2023", page=9)]
+
+    answer, cited, reason = validate_answer("Naik [BMRI_2023, hlm. 999)", results)
+
+    assert reason == "invalid_or_missing_citation"
+    assert answer == REFUSAL_TEXT
+    assert cited == []
+
+
+def test_double_brackets_are_collapsed_to_one_valid_citation() -> None:
+    results = [make_result(page=112)]
+
+    answer, cited, reason = validate_answer("Naik [[BBCA_2024, hlm. 112]].", results)
+
+    assert reason is None
+    assert answer == "Naik [BBCA_2024, hlm. 112]."
+    assert "[[" not in answer
+    assert [result.chunk.page for result in cited] == [112]
+
+
+def test_empty_brackets_are_removed_and_plain_brackets_are_left() -> None:
+    results = [make_result(page=112)]
+
+    answer, cited, reason = validate_answer("Naik [BBCA_2024, hlm. 112] [] [[]] [docs].", results)
+
+    assert reason is None
+    assert "[]" not in answer
+    assert "[docs]" in answer
+    assert [result.chunk.page for result in cited] == [112]
+
+
+def test_reversed_and_oversized_ranges_never_print_unretrieved_pages() -> None:
+    results = [make_result(page=112)]
+
+    reversed_range = validate_answer("Naik [BBCA_2024, hlm. 100-50].", results)
+    oversized = validate_answer("Naik [BBCA_2024, hlm. 1-9999].", results)
+
+    assert reversed_range[2] == "invalid_or_missing_citation"
+    assert "100" not in reversed_range[0]
+    assert oversized[2] == "invalid_or_missing_citation"
+    assert "9999" not in oversized[0]
 
 
 def test_llm_failures_carry_a_reason_that_matches_the_refusal_reasons() -> None:

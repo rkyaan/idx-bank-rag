@@ -23,7 +23,7 @@ import pymupdf
 from tokenizers import Tokenizer
 
 from rag.chunking import chunk_page, token_offsets
-from rag.config import BANKS, EMBED_DIM, Settings
+from rag.config import BANKS, EMBED_DIM, Settings, chunking_signature
 from rag.embeddings import Embedder
 from rag.schemas import Chunk, Page
 
@@ -128,19 +128,13 @@ def build_chunks(pages: list[Page], tokenizer: Tokenizer, settings: Settings) ->
     return chunks
 
 
-def chunking_signature(settings: Settings) -> dict:
-    return {
-        "min_tokens": settings.chunk_min_tokens,
-        "max_tokens": settings.chunk_max_tokens,
-        "overlap_ratio": settings.chunk_overlap_ratio,
-    }
-
-
 def index_is_current(index_dir: Path, documents: list[SourceDocument], settings: Settings) -> bool:
     manifest_path = index_dir / "manifest.json"
     if not manifest_path.exists():
         return False
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("version", 1) != settings.index_version:
+        return False
     if manifest.get("embedding_model") != settings.embed_model:
         return False
     if manifest.get("chunking") != chunking_signature(settings):
@@ -184,6 +178,7 @@ def write_index(
         faiss.write_index(build_faiss_index(vectors, mask), str(faiss_dir / f"{bank}.faiss"))
 
     manifest = {
+        "version": settings.index_version,
         "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "build_seconds": round(elapsed, 1),
         "embedding_model": settings.embed_model,

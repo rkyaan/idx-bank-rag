@@ -12,6 +12,7 @@ import time
 import streamlit as st
 
 from rag.config import BANKS, Settings
+from rag.followup import rewrite_followup
 from rag.generator import DailyCapReached, LLMUnavailable
 from rag.index_bundle import IndexUnavailable, ensure_index
 from rag.pipeline import answer_question, get_answerer
@@ -66,6 +67,7 @@ def load_answerer():
         settings.index_dir,
         url=settings.index_bundle_url,
         sha256=settings.index_bundle_sha256,
+        settings=settings,
     )
     return get_answerer(settings)
 
@@ -87,13 +89,13 @@ def render_message(message: dict) -> None:
             render_sources(sources)
 
 
-def answer(question: str, banks: list[str]) -> None:
+def answer(question: str, banks: list[str], retrieval_question: str | None = None) -> None:
     """Ask the pipeline and render the answer, the sources, or a friendly failure."""
     with st.chat_message("assistant"):
         try:
             with st.spinner("Mencari di dokumen"):
                 load_answerer()
-                result = answer_question(question, banks)
+                result = answer_question(retrieval_question or question, banks)
         except DailyCapReached:
             logger.warning("daily request cap reached")
             st.error(DAILY_CAP_MSG)
@@ -157,10 +159,27 @@ def main() -> None:
             st.warning(NO_BANK_MSG)
         else:
             st.session_state.last_request = now
-            user_message = {"role": "user", "content": question}
+            previous = next(
+                (
+                    message.get("retrieval") or message["content"]
+                    for message in reversed(st.session_state.messages)
+                    if message["role"] == "user"
+                ),
+                None,
+            )
+            retrieval_question = rewrite_followup(question, previous)
+            user_message = {
+                "role": "user",
+                "content": question,
+                "retrieval": retrieval_question,
+            }
             st.session_state.messages.append(user_message)
             render_message(user_message)
-            answer(question, selected_banks)
+            answer(
+                question,
+                selected_banks,
+                retrieval_question=retrieval_question,
+            )
 
     st.caption(DISCLAIMER)
 

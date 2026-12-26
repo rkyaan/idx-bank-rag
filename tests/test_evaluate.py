@@ -9,6 +9,7 @@ import pytest
 
 from rag.config import PROJECT_ROOT, Settings
 from rag.evaluate import (
+    GoldDoc,
     GoldQuestion,
     answerable_pages,
     contains_value,
@@ -23,6 +24,7 @@ from rag.evaluate import (
     reciprocal_rank,
     rescore_answers,
     run_metadata,
+    truncate_answer,
     verify_gold,
     write_report,
 )
@@ -95,7 +97,12 @@ def test_gold_file_loads_with_unique_ids() -> None:
 
 def test_gold_file_covers_every_document_and_both_kinds_of_question() -> None:
     questions = load_gold(GOLD_PATH)
-    documents = {question.doc_id for question in questions if not question.out_of_scope}
+    documents = {
+        target.doc_id
+        for question in questions
+        if not question.out_of_scope
+        for target in question.targets
+    }
 
     assert documents == {
         f"{bank}_{year}"
@@ -103,6 +110,68 @@ def test_gold_file_covers_every_document_and_both_kinds_of_question() -> None:
         for year in (2023, 2024)
     }
     assert any(question.out_of_scope for question in questions)
+
+
+def test_a_multi_bank_row_carries_one_target_per_document() -> None:
+    question = GoldQuestion.from_dict(
+        {
+            "id": "mb",
+            "question": "Bandingkan laba BBCA dan BBRI 2024",
+            "banks": ["BBCA", "BBRI"],
+            "docs": [
+                {"doc_id": "BBCA_2024", "pages": [10], "must_contain": ["54,8"]},
+                {"doc_id": "BBRI_2024", "pages": [20], "must_contain": ["60,64"]},
+            ],
+            "banks_expected": ["BBCA", "BBRI"],
+            "retrieval_only": True,
+        }
+    )
+
+    assert [target.doc_id for target in question.targets] == ["BBCA_2024", "BBRI_2024"]
+    assert question.page_keys == {("BBCA_2024", 10), ("BBRI_2024", 20)}
+    assert question.must_contain == ("54,8", "60,64")
+    assert question.banks_expected == ("BBCA", "BBRI")
+    assert question.retrieval_only is True
+
+
+def test_a_multi_bank_row_needs_a_page_and_value_for_every_document() -> None:
+    with pytest.raises(ValueError, match="needs doc_id, pages, and must_contain"):
+        GoldQuestion.from_dict(
+            {
+                "id": "mb",
+                "question": "Bandingkan laba BBCA dan BBRI 2024",
+                "banks": ["BBCA", "BBRI"],
+                "docs": [
+                    {"doc_id": "BBCA_2024", "pages": [10], "must_contain": ["54,8"]},
+                    {"doc_id": "BBRI_2024", "pages": [20]},
+                ],
+            }
+        )
+
+
+def test_answerable_pages_covers_every_document_of_a_multi_bank_row() -> None:
+    question = GoldQuestion.from_dict(
+        {
+            "id": "mb",
+            "question": "Bandingkan laba BBCA dan BBRI 2024",
+            "banks": ["BBCA", "BBRI"],
+            "docs": [
+                {"doc_id": "BBCA_2024", "pages": [10], "must_contain": ["54,8"]},
+                {"doc_id": "BBRI_2024", "pages": [20], "must_contain": ["60,64"]},
+            ],
+            "banks_expected": ["BBCA", "BBRI"],
+        }
+    )
+    page_text = {
+        ("BBCA_2024", 10): "laba 54,8 triliun",
+        ("BBCA_2024", 11): "laba 54,8 juga",
+        ("BBRI_2024", 20): "laba 60,64 triliun",
+        ("BMRI_2024", 30): "laba 55,78 triliun",
+    }
+
+    assert answerable_pages([question], page_text) == {
+        "mb": {("BBCA_2024", 10), ("BBCA_2024", 11), ("BBRI_2024", 20)}
+    }
 
 
 def test_in_scope_questions_must_declare_a_page_and_an_expected_value() -> None:
@@ -231,6 +300,39 @@ def test_retrieval_report_lists_misses() -> None:
 
     assert report["methods"]["bm25"]["hit_rate"] == 0.0
     assert report["methods"]["bm25"]["missed"] == ["q1"]
+
+
+def test_bank_coverage_requires_every_expected_bank_in_the_retrieved_chunks() -> None:
+    question = GoldQuestion(
+        id="mb",
+        question="Bandingkan laba BBCA dan BBRI 2024",
+        banks=["BBCA", "BBRI"],
+        docs=(
+            GoldDoc("BBCA_2024", (10,), ("54,8",)),
+            GoldDoc("BBRI_2024", (20,), ("60,64",)),
+        ),
+        banks_expected=("BBCA", "BBRI"),
+        retrieval_only=True,
+    )
+
+    covered = evaluate_retrieval(
+        StubRetriever([result("BBCA_2024", 10), result("BBRI_2024", 20)]),
+        [question],
+        ["hybrid"],
+        6,
+    )["methods"]["hybrid"]
+    missing = evaluate_retrieval(
+        StubRetriever([result("BBCA_2024", 10)]),
+        [question],
+        ["hybrid"],
+        6,
+    )["methods"]["hybrid"]
+
+    assert covered["bank_coverage_questions"] == 1
+    assert covered["bank_coverage_rate"] == 1.0
+    assert covered["bank_misses"] == []
+    assert missing["bank_coverage_rate"] == 0.0
+    assert missing["bank_misses"] == ["mb"]
 
 
 def test_chunk_level_evidence_is_scored_on_the_retrieved_text() -> None:
@@ -485,6 +587,44 @@ def a_question() -> GoldQuestion:
         pages=(10,),
         must_contain=("99",),
     )
+
+
+def a_retrieval_only_question() -> GoldQuestion:
+    return GoldQuestion(
+        id="mb",
+        question="Bandingkan laba BBCA dan BBRI 2024",
+        docs=(
+            GoldDoc("BBCA_2024", (10,), ("99",)),
+            GoldDoc("BBRI_2024", (20,), ("88",)),
+        ),
+        banks_expected=("BBCA", "BBRI"),
+        retrieval_only=True,
+    )
+
+
+def test_retrieval_only_rows_are_not_sent_to_the_answerer() -> None:
+    questions = [a_question(), a_retrieval_only_question()]
+    answerer = ScriptedAnswerer([answered("BBCA_2024", 10)])
+
+    report = evaluate_answers(answerer, questions)
+
+    assert report["in_scope"]["questions"] == 1
+    assert [entry["id"] for entry in report["details"]] == ["q1"]
+
+
+def test_rescoring_also_ignores_retrieval_only_rows() -> None:
+    questions = [a_question(), a_retrieval_only_question()]
+    stored = {
+        "details": [
+            {"id": "q1", "refused": False, "cited": [["BBCA_2024", 10]], "answer": "jawaban"},
+            {"id": "mb", "refused": False, "cited": [], "answer": "jawaban"},
+        ]
+    }
+
+    rescored = rescore_answers(stored, questions)
+
+    assert rescored["in_scope"]["questions"] == 1
+    assert [entry["id"] for entry in rescored["details"]] == ["q1", "mb"]
 
 
 def test_a_rate_limited_question_is_retried_after_a_pause() -> None:
@@ -826,6 +966,36 @@ def test_the_reported_answer_is_truncated_to_400_characters() -> None:
     )
 
     assert len(report["details"][0]["answer"]) == 400
+    assert report["details"][0]["answer"].endswith("…")
+
+
+def test_truncation_does_not_leave_an_unfinished_citation() -> None:
+    truncated = truncate_answer("x" * 395 + " [BBCA_2024, hlm. 112")
+
+    assert len(truncated) <= 400
+    assert "[" not in truncated
+    assert truncated.endswith("…")
+
+
+def test_truncation_cleans_an_already_truncated_answer() -> None:
+    stored = "x" * 390 + " [BM"
+
+    cleaned = truncate_answer(stored)
+
+    assert cleaned == "x" * 390 + "…"
+    assert len(cleaned) <= 400
+
+
+def test_truncation_finishes_an_old_exact_limit_cut_at_a_word_boundary() -> None:
+    stored = "kata " * 80
+    assert len(stored) == 400
+
+    cleaned = truncate_answer(stored)
+
+    assert len(cleaned) <= 400
+    assert cleaned.endswith("…")
+    assert not cleaned[:-1].endswith(" ")
+    assert cleaned.count("kata") == stored[: len(cleaned) - 1].count("kata")
 
 
 def test_rescoring_ignores_entries_that_never_ran() -> None:
@@ -923,6 +1093,9 @@ def test_run_metadata_records_the_model_settings_and_index(tmp_path: Path) -> No
     assert metadata["chunk_min_tokens"] == 400
     assert metadata["chunk_max_tokens"] == 450
     assert metadata["chunk_overlap_ratio"] == 0.12
+    assert metadata["max_context_chars"] == 20000
+    assert metadata["context_chunk_budget"] == 12
+    assert metadata["index_version"] == 1
     assert metadata["index_built_at"] == "2026-11-25T11:05:17+00:00"
     assert len(metadata["index_manifest_sha256"]) == 64
     assert metadata["index_bundle_sha256"] == settings.index_bundle_sha256

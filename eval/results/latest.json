@@ -1,6 +1,6 @@
 {
   "gold": "eval/gold_questions.jsonl",
-  "questions": 36,
+  "questions": 41,
   "run": {
     "llm_model": "gemini-3.5-flash-lite",
     "llm_temperature": 0.0,
@@ -13,23 +13,28 @@
     "chunk_min_tokens": 400,
     "chunk_max_tokens": 450,
     "chunk_overlap_ratio": 0.12,
+    "max_context_chars": 20000,
+    "context_chunk_budget": 12,
+    "index_version": 1,
     "index_bundle_sha256": "36d4a748ae928ab9fa5aefda0abd5f14ffa1f148ed991c0ce2d7048615c487c5",
     "index_manifest_sha256": "cf112fd6e1627e2a14e85c2def3227828d345287ad0b54196d4ed53c18b79406",
     "index_built_at": "2026-11-25T11:05:17+00:00"
   },
   "retrieval": {
     "top_k": 6,
-    "questions": 30,
+    "questions": 35,
     "methods": {
       "hybrid": {
-        "hit_rate": 0.6333,
-        "recall": 0.5833,
-        "mrr": 0.3494,
-        "answerable_hit_rate": 0.9667,
-        "answerable_mrr": 0.79,
-        "evidence_hit_rate": 0.9667,
-        "evidence_mrr": 0.7733,
-        "top1_evidence_rate": 0.6333,
+        "hit_rate": 0.6571,
+        "recall": 0.56,
+        "mrr": 0.3686,
+        "answerable_hit_rate": 0.9714,
+        "answerable_mrr": 0.801,
+        "evidence_hit_rate": 0.9714,
+        "evidence_mrr": 0.7867,
+        "top1_evidence_rate": 0.6571,
+        "bank_coverage_rate": 0.8,
+        "bank_coverage_questions": 5,
         "missed": [
           "bbca-2023-profit",
           "bbca-2023-assets",
@@ -41,21 +46,27 @@
           "bbni-2023-assets",
           "bris-2023-npf",
           "bris-2023-car",
-          "bris-2024-assets"
+          "bris-2024-assets",
+          "mb-dpk-2023"
         ],
         "evidence_misses": [
           "bbri-2023-assets"
+        ],
+        "bank_misses": [
+          "mb-assets-2024"
         ]
       },
       "vector": {
-        "hit_rate": 0.3,
-        "recall": 0.2833,
-        "mrr": 0.2111,
-        "answerable_hit_rate": 0.8667,
-        "answerable_mrr": 0.75,
-        "evidence_hit_rate": 0.8,
-        "evidence_mrr": 0.675,
+        "hit_rate": 0.3714,
+        "recall": 0.2971,
+        "mrr": 0.2571,
+        "answerable_hit_rate": 0.8857,
+        "answerable_mrr": 0.7571,
+        "evidence_hit_rate": 0.8286,
+        "evidence_mrr": 0.6881,
         "top1_evidence_rate": 0.6,
+        "bank_coverage_rate": 1.0,
+        "bank_coverage_questions": 5,
         "missed": [
           "bbca-2023-profit",
           "bbca-2023-car",
@@ -77,7 +88,8 @@
           "bris-2023-npf",
           "bris-2023-car",
           "bris-2024-profit",
-          "bris-2024-assets"
+          "bris-2024-assets",
+          "mb-dpk-2023"
         ],
         "evidence_misses": [
           "bbca-2023-profit",
@@ -86,17 +98,20 @@
           "bmri-2024-npl-coverage",
           "bbni-2023-profit",
           "bbni-2024-profit"
-        ]
+        ],
+        "bank_misses": []
       },
       "bm25": {
-        "hit_rate": 0.4333,
-        "recall": 0.4167,
-        "mrr": 0.2972,
-        "answerable_hit_rate": 0.9333,
-        "answerable_mrr": 0.7028,
-        "evidence_hit_rate": 0.9,
-        "evidence_mrr": 0.6817,
-        "top1_evidence_rate": 0.6,
+        "hit_rate": 0.4,
+        "recall": 0.3714,
+        "mrr": 0.2833,
+        "answerable_hit_rate": 0.9143,
+        "answerable_mrr": 0.6795,
+        "evidence_hit_rate": 0.8857,
+        "evidence_mrr": 0.6614,
+        "top1_evidence_rate": 0.5714,
+        "bank_coverage_rate": 0.6,
+        "bank_coverage_questions": 5,
         "missed": [
           "bbca-2023-profit",
           "bbca-2023-assets",
@@ -114,12 +129,21 @@
           "bris-2023-profit",
           "bris-2023-npf",
           "bris-2023-car",
-          "bris-2024-profit"
+          "bris-2024-profit",
+          "mb-profit-2024",
+          "mb-assets-2024",
+          "mb-npl-2024",
+          "mb-dpk-2023"
         ],
         "evidence_misses": [
           "bbri-2023-assets",
           "bbni-2024-profit",
-          "bris-2023-profit"
+          "bris-2023-profit",
+          "mb-dpk-2023"
+        ],
+        "bank_misses": [
+          "mb-assets-2024",
+          "mb-car-2024"
         ]
       }
     }
@@ -128,23 +152,19 @@
     "in_scope": {
       "questions": 30,
       "scored": 30,
-      "answered": 26,
-      "refused": 4,
+      "answered": 28,
+      "refused": 2,
       "errors": 0,
-      "answer_rate": 0.8667,
-      "citation_hit_rate": 0.3462,
+      "answer_rate": 0.9333,
+      "citation_hit_rate": 0.5357,
       "citation_answerable_rate": 1.0,
       "failures": [
         "bbca-2024-profit",
-        "bbri-2023-assets",
-        "bmri-2023-car",
-        "bris-2023-npf"
+        "bbri-2023-assets"
       ],
       "refused_ids": [
         "bbca-2024-profit",
-        "bbri-2023-assets",
-        "bmri-2023-car",
-        "bris-2023-npf"
+        "bbri-2023-assets"
       ]
     },
     "out_of_scope": {
@@ -169,7 +189,7 @@
             682
           ]
         ],
-        "answer": "Total laba bersih yang dapat diatribusikan kepada pemilik entitas induk dan kepentingan non-pengendali pada tahun 2023 tercatat sebesar Rp48,7 triliun [BBCA_2023, hlm. 272]. Selain itu, berdasarkan perhitungan laba bersih per saham, laba tahun berjalan pada tahun 2023 adalah sebesar 48.639.122 [BBCA_2023, hlm. 682]."
+        "answer": "Total laba bersih yang diatribusikan kepada pemilik entitas induk dan kepentingan non-pengendali pada tahun 2023 tercatat sebesar Rp48,7 triliun [BBCA_2023, hlm. 272]. Selain itu, laporan keuangan mencatat laba tahun berjalan tahun 2023 adalah sebesar Rp48.639.122 juta atau Rp48.658 miliar [BBCA_2023, hlm. 272] [BBCA_2023, hlm. 682]."
       },
       {
         "id": "bbca-2023-car",
@@ -177,10 +197,18 @@
         "cited": [
           [
             "BBCA_2023",
+            138
+          ],
+          [
+            "BBCA_2023",
             144
+          ],
+          [
+            "BBCA_2023",
+            260
           ]
         ],
-        "answer": "Pada tahun 2023, rasio kecukupan modal (CAR) konsolidasi BCA tercatat sebesar 29,4% [BBCA_2023, hlm. 144]."
+        "answer": "Rasio kecukupan modal (CAR) konsolidasi BCA pada Desember 2023 tercatat sebesar 29,4% [BBCA_2023, hlm. 138] [BBCA_2023, hlm. 260]. Rasio CAR tersebut berada di atas ketentuan minimum yang disesuaikan dengan profil risiko [BBCA_2023, hlm. 144]."
       },
       {
         "id": "bbca-2023-assets",
@@ -189,9 +217,13 @@
           [
             "BBCA_2023",
             260
+          ],
+          [
+            "BBCA_2023",
+            261
           ]
         ],
-        "answer": "Pada akhir tahun 2023, total aset konsolidasi BCA tumbuh sebesar 7,1% secara tahunan dan mencapai Rp1.408,1 triliun [BBCA_2023, hlm. 260]."
+        "answer": "Total aset konsolidasi BCA pada akhir tahun 2023 mencapai Rp1.408,1 triliun [BBCA_2023, hlm. 260] [BBCA_2023, hlm. 261]."
       },
       {
         "id": "bbca-2024-profit",
@@ -210,10 +242,18 @@
           ],
           [
             "BBCA_2024",
+            21
+          ],
+          [
+            "BBCA_2024",
             144
+          ],
+          [
+            "BBCA_2024",
+            259
           ]
         ],
-        "answer": "Rasio kecukupan modal (Capital Adequacy Ratio/CAR) PT Bank Central Asia Tbk (BCA) tercatat sebesar 29,4% pada tahun 2024 [BBCA_2024, hlm. 9]. Angka tersebut menunjukkan tingkat permodalan yang sangat sehat dan berada di atas ketentuan minimum sesuai profil risiko [BBCA_2024, hlm. 144, 259]. Rasio CAR tersebut juga telah memperhitungkan tambahan penyangga (buffer) sebesar 5,0% [BBCA_2024, hlm. 144]"
+        "answer": "Rasio kecukupan modal (Capital Adequacy Ratio - CAR) BCA pada tahun 2024 tercatat sebesar 29,4% [BBCA_2024, hlm. 9] [BBCA_2024, hlm. 21] [BBCA_2024, hlm. 144] [BBCA_2024, hlm. 259]."
       },
       {
         "id": "bbca-2024-npl",
@@ -221,14 +261,14 @@
         "cited": [
           [
             "BBCA_2024",
-            9
+            263
           ],
           [
             "BBCA_2024",
             701
           ]
         ],
-        "answer": "Pada tanggal 31 Desember 2024, rasio *non-performing loan* (NPL) bruto Bank adalah sebesar 1,78% sesuai dengan POJK yang berlaku [BBCA_2024, hlm. 701], atau tercatat sebesar 1,8% [BBCA_2024, hlm. 9]."
+        "answer": "Pada tanggal 31 Desember 2024, rasio non-performing loan (NPL) bruto Bank adalah sebesar 1,78% yang dihitung sesuai dengan POJK yang berlaku [BBCA_2024, hlm. 701] [BBCA_2024, hlm. 701]. Selain itu, laporan keuangan konsolidasian juga mencatat rasio NPL bruto pada level 1,8% [BBCA_2024, hlm. 263]."
       },
       {
         "id": "bbri-2023-profit",
@@ -240,10 +280,14 @@
           ],
           [
             "BBRI_2023",
+            186
+          ],
+          [
+            "BBRI_2023",
             289
           ]
         ],
-        "answer": "Laba bersih BRI tahun 2023 tercatat sebesar Rp60,43 triliun atau Rp60.425.048 juta [BBRI_2023, hlm. 289]. Angka ini meningkat 17,54% dibandingkan tahun 2022 yang mencapai Rp51,41 triliun atau Rp51.408.207 juta [BBRI_2023, hlm. 289]. Secara keseluruhan selama tahun buku 2023, BRI mencatatkan laba bersih sebesar Rp60,4 triliun [BBRI_2023, hlm. 65]."
+        "answer": "Selama tahun buku 2023, BRI mencatatkan laba bersih sebesar Rp60,43 triliun atau Rp60,4 triliun [BBRI_2023, hlm. 65] [BBRI_2023, hlm. 186] [BBRI_2023, hlm. 289]. Angka tersebut meningkat 17,54% secara *year-on-year* (yoy) jika dibandingkan dengan laba bersih tahun 2022 yang mencapai Rp51,41 triliun [BBRI_2023, hlm. 186] [BBRI_2023, hlm. 289]. Pertumbuhan laba bersih konsolidasian ini didorong…"
       },
       {
         "id": "bbri-2023-assets",
@@ -261,7 +305,7 @@
             296
           ]
         ],
-        "answer": "Pada tahun 2023, rasio Beban Operasional atas Pendapatan Operasional (BOPO) Bank Rakyat Indonesia (BRI) adalah sebesar 64,35% (bank only) [BBRI_2023, hlm. 296] dan 68,21% (konsolidasi) [BBRI_2023, hlm. 296]."
+        "answer": "Rasio Beban Operasional atas Pendapatan Operasional (BOPO) Bank Rakyat Indonesia (Persero) Tbk. (BRI) pada tahun 2023 tercatat sebesar 64,35% secara *bank only* dan 68,21% secara konsolidasi [BBRI_2023, hlm. 296]."
       },
       {
         "id": "bbri-2024-profit",
@@ -272,7 +316,7 @@
             295
           ]
         ],
-        "answer": "Laba bersih Perseroan pada tahun 2024 mencapai Rp60,64 triliun [BBRI_2024, hlm. 295]. Angka tersebut naik sebesar Rp218,76 miliar dibandingkan tahun 2023 yang sebesar Rp60,43 triliun [BBRI_2024, hlm. 295]."
+        "answer": "Laba bersih tahun 2024 yang dicapai oleh Perseroan adalah sebesar Rp60,64 triliun [BBRI_2024, hlm. 295]. Berdasarkan data dalam jutaan Rupiah, total laba bersih tahun 2024 tercatat sebesar Rp60.643.808 juta [BBRI_2024, hlm. 295]. Sementara itu, laba tahun berjalan yang dapat diatribusikan kepada pemilik entitas induk mencapai Rp60,15 triliun [BBRI_2024, hlm. 295]."
       },
       {
         "id": "bbri-2024-car",
@@ -283,16 +327,12 @@
             302
           ]
         ],
-        "answer": "Pada tahun 2024, Capital Adequacy Ratio (CAR) BRI tercatat sebesar 24,41% (Bank Only) dan 26,63% (konsolidasi) [BBRI_2024, hlm. 302]."
+        "answer": "Pada tahun 2024, rasio CAR BRI tercatat sebesar 24,41% untuk *Bank Only* dan 26,63% secara konsolidasi [BBRI_2024, hlm. 302]."
       },
       {
         "id": "bbri-2024-npl",
         "refused": false,
         "cited": [
-          [
-            "BBRI_2024",
-            49
-          ],
           [
             "BBRI_2024",
             1224
@@ -302,7 +342,7 @@
             1225
           ]
         ],
-        "answer": "Pada tahun 2024, rasio Non-Performing Loan (NPL) BRI tercatat sebesar 2,78% secara konsolidasi dan 2,94% secara *bank only* [BBRI_2024, hlm. 49]. Sementara itu, rasio NPL neto BRI secara konsolidasi adalah sebesar 0,70% [BBRI_2024, hlm. 1225] dan rasio NPL neto untuk BRI entitas induk adalah sebesar 0,75% [BBRI_2024, hlm. 1224]."
+        "answer": "Pada tanggal 31 Desember 2024, rasio NPL BRI konsolidasian tercatat sebesar 2,78% untuk bruto dan 0,70% untuk neto [BBRI_2024, hlm. 1225]. Sementara itu, rasio NPL BRI entitas induk (*bank only*) adalah 2,94% dan rasio NPL neto entitas induk sebesar 0,75% [BBRI_2024, hlm. 1224]."
       },
       {
         "id": "bmri-2023-assets",
@@ -310,17 +350,29 @@
         "cited": [
           [
             "BMRI_2023",
+            9
+          ],
+          [
+            "BMRI_2023",
             372
           ]
         ],
-        "answer": "Total aset Bank Mandiri pada tahun 2023 telah mencapai Rp2.174,22 triliun atau Rp2.174 triliun [BMRI_2023, hlm. 372; BMRI_2023, hlm. 9]. Angka tersebut menunjukkan pertumbuhan sebesar 9,12% secara tahun berjalan dibandingkan posisi pada akhir tahun 2022 yang sebesar Rp1.992,54 triliun [BMRI_2023, hlm. 372]. Pertumbuhan total aset ini didukung oleh total aset keuangan yang mencapai Rp2.059,15 trili"
+        "answer": "Pada tahun 2023, total aset Bank Mandiri telah mencapai Rp2.174,22 triliun [BMRI_2023, hlm. 372]. Secara lebih rinci, total aset tersebut tercatat sebesar Rp2.174 triliun atau tepatnya Rp2.174.219.449 juta [BMRI_2023, hlm. 9] [BMRI_2023, hlm. 372]. Pencapaian ini menunjukkan pertumbuhan sebesar 9,12% year to date (ytd) dibandingkan dengan posisi akhir tahun 2022 yang sebesar Rp1.992,54 triliun…"
       },
       {
         "id": "bmri-2023-car",
-        "refused": true,
-        "cited": [],
-        "answer": "Informasi itu tidak ada di dokumen yang tersedia. Saya hanya menjawab dari laporan tahunan yang sudah diindeks.",
-        "reason": "invalid_or_missing_citation"
+        "refused": false,
+        "cited": [
+          [
+            "BMRI_2023",
+            9
+          ],
+          [
+            "BMRI_2023",
+            1426
+          ]
+        ],
+        "answer": "Total CAR Bank Mandiri pada tahun 2023 adalah sebesar 21,99% [BMRI_2023, hlm. 9] [BMRI_2023, hlm. 1426]."
       },
       {
         "id": "bmri-2023-dpk",
@@ -328,14 +380,22 @@
         "cited": [
           [
             "BMRI_2023",
+            9
+          ],
+          [
+            "BMRI_2023",
             13
           ],
           [
             "BMRI_2023",
             269
+          ],
+          [
+            "BMRI_2023",
+            293
           ]
         ],
-        "answer": "Hingga Desember 2023, Bank Mandiri berhasil menghimpun Dana Pihak Ketiga (DPK) sebesar Rp1.576,95 triliun [BMRI_2023, hlm. 269] atau secara konsolidasi mencapai Rp1.577 triliun [BMRI_2023, hlm. 13]."
+        "answer": "Hingga Desember 2023, Bank Mandiri berhasil menghimpun Dana Pihak Ketiga (DPK) konsolidasi sebesar Rp1.576,95 triliun [BMRI_2023, hlm. 269] atau tercatat sebesar Rp1.577 triliun [BMRI_2023, hlm. 13] [BMRI_2023, hlm. 9] [BMRI_2023, hlm. 293] (atau secara tepat Rp1.577,0 triliun) [BMRI_2023, hlm. 293]. Jumlah tersebut tumbuh sebesar 5,78% year-on-year (yoy) dari periode yang sama di tahun…"
       },
       {
         "id": "bmri-2024-profit",
@@ -346,12 +406,16 @@
             286
           ]
         ],
-        "answer": "Hingga Desember 2024, Bank Mandiri berhasil membukukan laba bersih sebesar Rp55,78 triliun atau tumbuh 1,31% (yoy) dibandingkan pencapaian Desember 2023 yang sebesar Rp55,06 triliun [BMRI_2024, hlm. 286]. Selain itu, laba tahun berjalan Bank Mandiri tercatat sebesar Rp61,17 triliun pada tahun 2024 [BMRI_2024, hlm. 424, 333]."
+        "answer": "Hingga Desember 2024, Bank Mandiri membukukan laba bersih sebesar Rp55,78 triliun [BMRI_2024, hlm. 286]."
       },
       {
         "id": "bmri-2024-npl-coverage",
         "refused": false,
         "cited": [
+          [
+            "BMRI_2024",
+            9
+          ],
           [
             "BMRI_2024",
             76
@@ -361,7 +425,7 @@
             295
           ]
         ],
-        "answer": "Tingkat pencadangan NPL atau NPL Coverage bank only pada Bank Mandiri tercatat mencapai 304,07% di Desember 2024 [BMRI_2024, hlm. 295]. Selain itu, NPL coverage ratio secara konsolidasian mencapai 271% [BMRI_2024, hlm. 76]."
+        "answer": "Tingkat pencadangan NPL atau NPL Coverage bank only pada Bank Mandiri tercatat mencapai 304,07% di Desember 2024 [BMRI_2024, hlm. 295]. Sementara itu, NPL coverage (konsolidasian) Bank Mandiri mencapai 271% [BMRI_2024, hlm. 76] [BMRI_2024, hlm. 9]."
       },
       {
         "id": "bmri-2024-bopo",
@@ -374,9 +438,13 @@
           [
             "BMRI_2024",
             287
+          ],
+          [
+            "BMRI_2024",
+            438
           ]
         ],
-        "answer": "Rasio BOPO (Bank-Only) Bank Mandiri pada tahun 2024 adalah sebesar 56,5% [BMRI_2024, hlm. 9] atau secara lebih rinci berada di level 56,46% [BMRI_2024, hlm. 287]."
+        "answer": "Rasio BOPO (Beban Operasional terhadap Pendapatan Operasional) bank-only Bank Mandiri pada tahun 2024 adalah sebesar 56,5% [BMRI_2024, hlm. 9] atau 56,46% [BMRI_2024, hlm. 287] [BMRI_2024, hlm. 438]."
       },
       {
         "id": "bbni-2023-profit",
@@ -384,10 +452,14 @@
         "cited": [
           [
             "BBNI_2023",
+            61
+          ],
+          [
+            "BBNI_2023",
             335
           ]
         ],
-        "answer": "Laba bersih BNI pada tahun 2023 tercatat sebesar Rp20,9 triliun atau Rp20.909 miliar [BBNI_2023, hlm. 335, hlm. 61]. Jumlah tersebut menunjukkan pertumbuhan sebesar 14,2% secara tahunan (YoY) [BBNI_2023, hlm. 335]. Pencapaian laba bersih tersebut mencapai 101% dari target yang telah ditetapkan [BBNI_2023, hlm. 335]."
+        "answer": "Laba bersih BNI pada tahun buku 2023 tercatat sebesar Rp20,9 triliun atau Rp20.909 miliar [BBNI_2023, hlm. 335] [BBNI_2023, hlm. 61]."
       },
       {
         "id": "bbni-2023-deposits",
@@ -396,9 +468,17 @@
           [
             "BBNI_2023",
             12
+          ],
+          [
+            "BBNI_2023",
+            57
+          ],
+          [
+            "BBNI_2023",
+            294
           ]
         ],
-        "answer": "Jumlah simpanan nasabah BNI pada tahun 2023 adalah Rp810,7 triliun [BBNI_2023, hlm. 12]."
+        "answer": "Jumlah simpanan nasabah atau Dana Pihak Ketiga (DPK) BNI pada tahun 2023 adalah sebesar Rp810,7 triliun [BBNI_2023, hlm. 12] [BBNI_2023, hlm. 57] [BBNI_2023, hlm. 294]. Angka ini menunjukkan pertumbuhan sebesar 5,4% dibandingkan posisi tahun sebelumnya yang tercatat sebesar Rp769,3 triliun [BBNI_2023, hlm. 12] [BBNI_2023, hlm. 57] [BBNI_2023, hlm. 294]."
       },
       {
         "id": "bbni-2023-assets",
@@ -409,7 +489,7 @@
             282
           ]
         ],
-        "answer": "Total aset BNI pada tahun 2023 meningkat menjadi sebesar Rp1.087 triliun [BBNI_2023, hlm. 282]."
+        "answer": "Total aset BNI pada tahun 2023 adalah sebesar Rp1.087 triliun [BBNI_2023, hlm. 282]."
       },
       {
         "id": "bbni-2024-profit",
@@ -431,7 +511,7 @@
             302
           ]
         ],
-        "answer": "Total aset BNI tahun 2024 mencapai Rp1.130 triliun atau secara lebih rinci sebesar Rp1.129.806 miliar [BBNI_2024, hlm. 302]."
+        "answer": "Total aset BNI tahun 2024 mencapai Rp1.130 triliun [BBNI_2024, hlm. 302]. Secara lebih rinci, jumlah total aset pada laporan posisi keuangan konsolidasian tahun 2024 adalah sebesar Rp1.129.806 miliar [BBNI_2024, hlm. 302]. Angka ini mengalami pertumbuhan sebesar Rp43,1 triliun atau 4,0% dibanding capaian pada tahun 2023 [BBNI_2024, hlm. 302]."
       },
       {
         "id": "bbni-2024-lar",
@@ -442,7 +522,7 @@
             488
           ]
         ],
-        "answer": "Pada Desember 2024, total Loan at Risk (LaR) BNI mencapai Rp78,6 triliun atau 10,3% dari total kredit [BBNI_2024, hlm. 488]."
+        "answer": "Pada Desember 2024, total *Loan at Risk* (LaR) BNI mencapai Rp78,6 triliun [BBNI_2024, hlm. 488]. Jumlah tersebut setara dengan 10,3% dari total kredit [BBNI_2024, hlm. 488]."
       },
       {
         "id": "bris-2023-profit",
@@ -451,16 +531,28 @@
           [
             "BRIS_2023",
             9
+          ],
+          [
+            "BRIS_2023",
+            175
           ]
         ],
-        "answer": "Bank Syariah Indonesia membukukan laba bersih sebesar Rp5,70 triliun pada tahun 2023 [BRIS_2023, hlm. 9]. Pencapaian laba bersih tersebut meningkat sebesar 33,88% dibandingkan tahun sebelumnya yang sebesar Rp4,26 triliun [BRIS_2023, hlm. 9]. Nilai laba bersih ini juga mencapai 110,72% dari Rencana Bisnis Bank [BRIS_2023, hlm. 9]."
+        "answer": "Bank Syariah Indonesia membukukan laba bersih sebesar Rp5,70 triliun pada tahun 2023 [BRIS_2023, hlm. 9] [BRIS_2023, hlm. 175]. Pencapaian tersebut meningkat 33,88% dibandingkan tahun sebelumnya yang sebesar Rp4,26 triliun [BRIS_2023, hlm. 9] [BRIS_2023, hlm. 175]."
       },
       {
         "id": "bris-2023-npf",
-        "refused": true,
-        "cited": [],
-        "answer": "Informasi itu tidak ada di dokumen yang tersedia. Saya hanya menjawab dari laporan tahunan yang sudah diindeks.",
-        "reason": "invalid_or_missing_citation"
+        "refused": false,
+        "cited": [
+          [
+            "BRIS_2023",
+            8
+          ],
+          [
+            "BRIS_2023",
+            337
+          ]
+        ],
+        "answer": "Rasio Non-Performing Financing (NPF) gross Bank Syariah Indonesia pada tahun 2023 adalah sebesar 2,08% [BRIS_2023, hlm. 8] [BRIS_2023, hlm. 337]."
       },
       {
         "id": "bris-2023-car",
@@ -468,10 +560,14 @@
         "cited": [
           [
             "BRIS_2023",
-            183
+            8
+          ],
+          [
+            "BRIS_2023",
+            180
           ]
         ],
-        "answer": "Rasio kecukupan modal Bank Syariah Indonesia pada tahun 2023 mencapai 21,04% [BRIS_2023, hlm. 183]."
+        "answer": "Pada tahun 2023, rasio kecukupan modal atau Capital Adequacy Ratio (CAR) Bank Syariah Indonesia mencapai 21,04% [BRIS_2023, hlm. 8] [BRIS_2023, hlm. 180]."
       },
       {
         "id": "bris-2024-profit",
@@ -479,10 +575,18 @@
         "cited": [
           [
             "BRIS_2024",
+            17
+          ],
+          [
+            "BRIS_2024",
             189
+          ],
+          [
+            "BRIS_2024",
+            248
           ]
         ],
-        "answer": "Laba bersih PT Bank Syariah Indonesia Tbk (BSI) pada tahun 2024 tercatat sebesar Rp7,01 triliun, yang meningkat 22,83% dibandingkan dengan tahun 2023 sebesar Rp5,70 triliun [BRIS_2024, hlm. 189]. Pada bagian lain dalam laporan, disebutkan pula bahwa laba bersih BSI tahun 2024 tercatat sebesar Rp7,00 triliun atau mencatatkan pencapaian 115,23% terhadap target RKAP/RBB [BRIS_2024, hlm. 17, 248]."
+        "answer": "Laba bersih Bank Syariah Indonesia tahun 2024 tercatat sebesar Rp7,01 triliun [BRIS_2024, hlm. 189] atau secara lebih rinci sebesar Rp7,00 triliun [BRIS_2024, hlm. 17] [BRIS_2024, hlm. 248]. Angka tersebut mencatatkan peningkatan sebesar 22,83% dibandingkan dengan tahun 2023 yang sebesar Rp5,70 triliun [BRIS_2024, hlm. 189]. Kinerja laba bersih ini juga melampaui target RKAP/RBB dengan tingkat…"
       },
       {
         "id": "bris-2024-assets",
@@ -501,10 +605,18 @@
         "cited": [
           [
             "BRIS_2024",
+            16
+          ],
+          [
+            "BRIS_2024",
             198
+          ],
+          [
+            "BRIS_2024",
+            248
           ]
         ],
-        "answer": "Non-Performing Financing (NPF) gross Bank Syariah Indonesia pada tahun 2024 adalah sebesar 1,90% [BRIS_2024, hlm. 198]."
+        "answer": "NPF gross Bank Syariah Indonesia pada tahun 2024 tercatat sebesar 1,90% [BRIS_2024, hlm. 16] [BRIS_2024, hlm. 198] [BRIS_2024, hlm. 248]."
       },
       {
         "id": "oos-stock-price",

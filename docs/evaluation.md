@@ -6,8 +6,10 @@ Every question was checked against the PDFs by hand.
 
 ## Gold set
 
-`eval/gold_questions.jsonl` holds 36 questions: 30 answerable and 6 deliberately out of
-scope.
+`eval/gold_questions.jsonl` holds 41 rows: 30 single-bank answerable questions, 5
+multi-bank questions scored by retrieval only, and 6 deliberately out of scope. The
+multi-bank rows carry one target per document and are excluded from the paced answer
+run, which keeps that run at 30 answerable plus 6 out-of-scope questions.
 
 ```json
 {
@@ -21,10 +23,29 @@ scope.
 }
 ```
 
+A multi-bank row replaces `doc_id`/`pages`/`must_contain` with a `docs` list:
+
+```json
+{
+  "id": "mb-car-2024",
+  "question": "Bandingkan rasio CAR BBCA dan BBRI tahun 2024?",
+  "banks": ["BBCA", "BBRI"],
+  "docs": [
+    {"doc_id": "BBCA_2024", "pages": [9], "must_contain": ["29,4"]},
+    {"doc_id": "BBRI_2024", "pages": [302], "must_contain": ["24,41"]}
+  ],
+  "banks_expected": ["BBCA", "BBRI"],
+  "retrieval_only": true
+}
+```
+
 | Field | Meaning |
 |---|---|
 | `pages` | The page picked by hand as the best place to answer from |
 | `must_contain` | Spellings of the answer figure as printed in the report |
+| `docs` | Per-document `doc_id`, `pages`, and `must_contain` for a multi-bank row |
+| `banks_expected` | Banks that must appear in the retrieved passages |
+| `retrieval_only` | Row is scored for retrieval but skipped by the paced answer run |
 | `absent_terms` | For out-of-scope questions, terms that must not appear in an answer |
 | `topic` | Profit, capital, assets, NPL, deposits, and similar |
 
@@ -61,6 +82,9 @@ Retrieval is measured without calling the model, so it can run as often as neede
 - **Chunk evidence MRR** — mean reciprocal rank of the first chunk whose text holds a
   spelling.
 - **Top-1 evidence** — share of questions whose first retrieved chunk holds a spelling.
+- **Bank coverage** — for rows with `banks_expected`, the share whose top k contains at
+  least one passage from every expected bank. This measures whether a multi-bank
+  question was answered with evidence from all the banks it asks about.
 
 Answer quality needs model calls, so it is measured less often and paced to stay
 inside the free tier:
@@ -78,14 +102,15 @@ lower neither rate. `--rescore` rebuilds those counts from the stored `details`,
 the same numbers as a fresh run.
 
 Each stored answer is kept in `eval/results/latest.json` with its text truncated to 400
-characters, the pages it cited, and, when refused, the rule that refused it:
+characters at a clean boundary (an ellipsis marks a cut and an unfinished citation is
+never left dangling), the pages it cited, and, when refused, the rule that refused it:
 `model_refusal`, `invalid_or_missing_citation`, `no_passages`, `below_relevance_floor`,
 `empty_question`, `daily_cap`, or `llm_error`. A question that never produced an answer
 because of a service error or the daily cap is stored with `"error": true` and excluded
 from `scored`, so it lowers neither the answer rate nor the refusal rate. The report
 also carries a `run` block with the model, temperature, retrieval and chunking settings,
-the embedder, and the index checksum and build time, so a stored report can be matched
-to the index that produced it.
+the context character and chunk budgets, the embedder, the index version and checksum,
+and build time, so a stored report can be matched to the index that produced it.
 
 ## Running it
 
@@ -93,11 +118,11 @@ to the index that produced it.
 python -m rag.evaluate --top-k 6 --pace-seconds 5
 ```
 
-Retrieval is scored for all three methods (`hybrid`, `vector`, `bm25`). Answer quality
-runs only on the shipped method. `--pace-seconds` is the gap between questions; 5
-seconds keeps a run under the 15 requests per minute limit. If the daily cap is reached
-during a run, the remaining questions are recorded as `daily_cap` errors and are not
-retried or paced.
+Retrieval is scored for all three methods (`hybrid`, `vector`, `bm25`) over the 35
+answerable/retrieval-only rows. Answer quality runs only on the 30 single-bank rows of
+the shipped method. `--pace-seconds` is the gap between questions; 5 seconds keeps a run
+under the 15 requests per minute limit. If the daily cap is reached during a run, the
+remaining questions are recorded as `daily_cap` errors and are not retried or paced.
 
 To rescore stored answers after changing the gold set, without spending quota:
 
@@ -107,61 +132,74 @@ python -m rag.evaluate --rescore eval/results/latest.json
 
 ## Results
 
-Measured at temperature 0 with top-6 retrieval:
+Measured at temperature 0 with top-6 retrieval over 35 rows (30 single-bank, 5
+multi-bank retrieval-only):
 
-| Method | Strict hit | Strict MRR | Any-page hit | Any-page MRR | Chunk hit | Chunk MRR | Top-1 evidence |
-|---|---|---|---|---|---|---|---|
-| Hybrid (shipped) | 0.633 | 0.349 | 0.967 | 0.790 | 0.967 | 0.773 | 0.633 |
-| BM25 only | 0.433 | 0.297 | 0.933 | 0.703 | 0.900 | 0.682 | 0.600 |
-| Vector only | 0.300 | 0.211 | 0.867 | 0.750 | 0.800 | 0.675 | 0.600 |
+| Method | Strict hit | Strict MRR | Any-page hit | Any-page MRR | Chunk hit | Chunk MRR | Top-1 evidence | Bank coverage |
+|---|---|---|---|---|---|---|---|---|
+| Hybrid (shipped) | 0.657 | 0.369 | 0.971 | 0.801 | 0.971 | 0.787 | 0.657 | 0.800 |
+| BM25 only | 0.400 | 0.283 | 0.914 | 0.679 | 0.886 | 0.661 | 0.571 | 0.600 |
+| Vector only | 0.371 | 0.257 | 0.886 | 0.757 | 0.829 | 0.688 | 0.600 | 1.000 |
+
+The 30 single-bank rows are unchanged by the multi-bank work: hybrid still scores
+0.633 / 0.349 strict, 0.967 / 0.790 any-page, 0.967 / 0.773 chunk evidence, 0.633 top-1;
+BM25 and vector are also unchanged. On the five multi-bank rows, the unnamed
+`mb-profit-2024` is balanced across all five banks, while queries that name banks or
+tickers keep the global ranking. As a result, bank coverage is 4/5 for hybrid (BMRI is
+absent from `mb-assets-2024`), 5/5 for vector, and 3/5 for BM25 (BMRI absent from
+`mb-assets-2024`, BBCA from `mb-car-2024`). Every multi-bank row retrieves an expected
+value under any-page evidence for hybrid and vector; BM25 misses `mb-dpk-2023`.
 
 Answer quality:
 
 | Measure | Result |
 |---|---|
-| Answerable questions answered | 26 / 30 (0.867) |
-| Answers citing the hand-picked page | 0.346 |
-| Answers citing a page holding the figure | 26 / 26 (1.000) |
+| Answerable questions answered | 28 / 30 (0.933) |
+| Answers citing the hand-picked page | 0.536 |
+| Answers citing a page holding the figure | 28 / 28 (1.000) |
 | Out-of-scope questions refused | 6 / 6 (1.000) |
 
 ## Reading the numbers
 
-Hybrid retrieval puts a usable page in the top six for 29 of 30 questions, and for the
-same 29 the chunk that holds the figure is one of the six passages sent to the model.
-The one retrieval miss is `bbri-2023-assets`, where the figure is not in any retrieved
-chunk. That question was refused as well, but the recorded reason is `model_refusal`,
-not a retrieval-specific reason. BM25 alone reaches a page for 28 of 30 and a chunk for
-27 of 30; vector alone reaches a page for 26 of 30 and a chunk for 24 of 30. The strict
-hit rate is lower for every method because the gold page is one of several valid places
-for a figure, not the only one.
+On the 30 single-bank rows, hybrid still puts a usable page and the evidence chunk in the
+top six for 29 of 30; the one miss is `bbri-2023-assets`. BM25 alone reaches a page for
+28 of 30 and a chunk for 27 of 30; vector alone reaches a page for 26 of 30 and a chunk
+for 24 of 30. On the multi-bank rows, the unnamed question is balanced across all five
+banks; the bank-named rows use global ranking and can therefore omit an expected bank in
+one method, which is the bank-coverage drop shown in the table. The totals mix the two
+sets, so any-page and chunk evidence read 0.971 rather than the single-bank 0.967.
 
-Four answerable questions were refused in the stored run: `bbca-2024-profit`,
-`bbri-2023-assets`, `bmri-2023-car`, and `bris-2023-npf`. Only `bbri-2023-assets` is a
-retrieval miss; the other three had the expected figure in the retrieved chunks (ranks
-2, 3, and 2). The recorded reasons for the four are `model_refusal`
-(`bbca-2024-profit`, `bbri-2023-assets`) and `invalid_or_missing_citation`
-(`bmri-2023-car`, `bris-2023-npf`). The earlier stored run answered 27 of 30 (0.900) and
-refused a different set: `bbri-2023-assets`, `bbni-2023-profit`, and `bris-2023-car`. Of
-those, `bbni-2023-profit` and `bris-2023-car` had usable pages, and `bbri-2023-assets`
-was already a retrieval miss. The current run answered 26 of 30 (0.867). Retrieval code
-also changed between the two measurements and each configuration has only one run, so
-the difference may be run-to-run model variation or an effect of the retrieval change; a
-second run per configuration would be needed to separate them.
+The paced answer run answers 28 of 30 (0.933), up from 26 of 30 in the previous stored
+run. Two are refused, both with `model_refusal`: `bbca-2024-profit` and
+`bbri-2023-assets`. `bbri-2023-assets` remains the one retrieval miss;
+`bbca-2024-profit` had the figure in the retrieved chunks, so that refusal is model-side.
+`bmri-2023-car` and `bris-2023-npf`, previously refused as
+`invalid_or_missing_citation`, are now answered and cite retrieved pages:
+`[BMRI_2023, hlm. 9] [BMRI_2023, hlm. 1426]` and
+`[BRIS_2023, hlm. 8] [BRIS_2023, hlm. 337]`. The prompt now asks for one citation per
+page, and the validator normalises multi-page brackets, ranges, and semicolon-separated
+entries. Reaching 0.967 would need one of the two remaining model refusals to become an
+answer; each configuration has one run, so this is reported as 0.933 rather than treated
+as a stable ceiling.
 
-Every answer in the stored run cited a page whose text really holds the figure. The
-earlier report showed two answers citing a page without the figure
-(`bmri-2024-profit`, `bris-2024-profit`); both cited pages that print the same figure in
-a more precise spelling (`Rp55,78 triliun`, `Rp7,01 triliun`) than the gold set listed.
-The gold set now lists every spelling of a figure that was verified against the index
-text, so those answers count as hits and the answerable citation rate is 1.000. The low
-strict citation rate (0.346) is expected for the same reason as the low strict hit rate:
-the model often cites a highlights page while the hand-picked page is the statement of
-financial position. The answerable citation rate is the number that reflects whether a
-reader can verify the answer.
+Every one of the 28 answers cited a page whose text really holds the figure (1.000), and
+an audit of the stored answers found no bracket containing a page outside the retrieved
+set. The strict citation rate rose to 0.536 because more answers now carry citations the
+validator accepts. The remaining gap from the strict hit rate is still the page-choice
+effect: the model often cites a highlights page while the hand-picked page is the
+statement of financial position.
+
+After top-6 retrieval, the prompt adds sibling chunks of the selected pages, up to 12
+chunks and 20,000 characters. On the 30 single-bank rows, prompt-context evidence is
+29 of 30 at both 14,000 and 20,000 characters: the sibling chunk for
+`bbca-2023-profit` was already among the top six, so this round shows no extra evidence
+hit. Average prompt size is 17,989 characters, under the 18k target. Top-k retrieval
+metrics are measured before expansion and are unchanged by it.
 
 ## Cost control
 
 - One full run spends 36 model requests (30 answerable and 6 out-of-scope), about three
-  minutes at 5 seconds per question plus response time.
+  minutes at 5 seconds per question plus response time. The five multi-bank rows are
+  retrieval-only and spend no quota.
 - Retrieval-only scoring is free and runs on every change.
 - Stored answers can be rescored offline when the gold set gains spellings.

@@ -20,9 +20,11 @@ Example questions:
 ```
 PDF ──► page text ──► overlapping chunks ──► e5-small embeddings ──► FAISS per bank
                                                     │
-question ──► query expansion ──► BM25 + vector search ──► RRF ──► top 6 passages
+question ──► follow-up rewrite ──► query expansion ──► BM25 + vector search
                                                     │
-                                              Gemini writes an answer
+                                reciprocal rank fusion ──► balanced top 6 passages
+                                                    │
+                              page expansion ──► Gemini writes an answer
                                                     │
                                     citation check ──► answer or refusal
 ```
@@ -34,10 +36,19 @@ question ──► query expansion ──► BM25 + vector search ──► RRF 
    the CPU, so no GPU or PyTorch install is needed.
 3. Retrieval is hybrid: dense search finds paraphrases, BM25 finds exact terms such as
    `NPL` or `CAR`, and reciprocal rank fusion merges the two rankings. A year named in
-   the question filters candidates to that year before the top six are chosen.
-4. The six best passages are sent to Gemini with instructions to answer only from
-   them. Every citation in the reply is checked against the passages that were
-   actually retrieved; an answer without a valid citation becomes a refusal.
+   the question filters candidates to that year before the top six are chosen. When
+   several banks are selected and none is named, the six slots are shared round-robin
+   across the banks; a named bank keeps the normal ranking.
+4. The selected pages are expanded with their other chunks, then sent to Gemini with
+   instructions to answer only from them. Citation brackets may list several pages or
+   documents; every page is checked against the passages actually retrieved, and an
+   answer without a valid citation becomes a refusal.
+5. Short follow-ups such as "kalau aset 2023?" reuse the previous question, replacing
+   its metric phrase and qualifiers (and any parenthetical alias such as `(CAR)` or
+   `(LaR)`) and its year while keeping the bank, without an extra model call. Short
+   aliases expand (`aset`, `laba`, `DPK`), NPL/NPF uses NPF for the sharia bank, and a
+   December date becomes `tahun` for a profit follow-up. A message that names a bank or
+   ticker stands on its own, and the chat shows typed text.
 
 ## Data
 
@@ -56,24 +67,27 @@ the sources.
 
 ## Results
 
-Measured on a hand-judged set of 36 questions (30 answerable, 6 out of scope) with
-top-6 retrieval:
+Measured on a hand-judged set of 41 rows: 30 single-bank answerable questions, 5
+multi-bank questions scored by retrieval only, and 6 out-of-scope questions. The paced
+answer run uses the 30 single-bank questions. The retrieval table below covers all 35
+scorable rows (30 single-bank and 5 multi-bank):
 
-| Retrieval | Any-page hit | Any-page MRR | Chunk evidence hit |
-|---|---|---|---|
-| Hybrid (shipped) | 0.967 | 0.790 | 0.967 |
-| BM25 only | 0.933 | 0.703 | 0.900 |
-| Vector only | 0.867 | 0.750 | 0.800 |
+| Retrieval | Any-page hit | Any-page MRR | Chunk evidence hit | Bank coverage |
+|---|---|---|---|---|
+| Hybrid (shipped) | 0.971 | 0.801 | 0.971 | 0.800 |
+| BM25 only | 0.914 | 0.679 | 0.886 | 0.600 |
+| Vector only | 0.886 | 0.757 | 0.829 | 1.000 |
 
-- 26 of 30 answerable questions answered (0.867).
-- All 26 answers cited a page that really contains the figure (1.000).
+- 28 of 30 answerable questions answered (0.933).
+- All 28 answers cited a page that really contains the figure (1.000).
 - 6 of 6 out-of-scope questions refused (1.000).
+- On the five multi-bank rows, every row retrieved an expected value for hybrid and
+  vector (four of five for BM25). Bank coverage is 4/5 hybrid, 5/5 vector, and 3/5 BM25,
+  because queries naming banks or tickers keep the global ranking.
 
-The four refused questions each record why they were refused. One
-(`bbri-2023-assets`) is a retrieval miss: the figure was not in any of the six retrieved
-chunks. For the other three the evidence was retrieved, but the model replied with a
-refusal or without a valid citation. No answer cited a page that does not hold the
-figure. Reproduce with:
+The two refused questions both record `model_refusal`: `bbca-2024-profit` and
+`bbri-2023-assets`. Only `bbri-2023-assets` is a retrieval miss. No answer cited a page
+that does not hold the figure, and no malformed citation was printed. Reproduce with:
 
 ```bash
 python -m rag.evaluate --top-k 6 --pace-seconds 5
@@ -92,11 +106,15 @@ python -m rag.evaluate --top-k 6 --pace-seconds 5
   questions, but a busy demo can still hit the daily cap.
 - Indonesian is the only supported language, because that is the language of the
   reports and of the interface.
-- Each question is answered on its own. The chat keeps the history on screen, but a
-  follow-up such as "kalau 2023?" is not linked to the question before it.
-- With several banks selected, a question that names no bank is answered from the six
-  best passages, which may cover only some of the selected banks. Pick a bank in the
-  sidebar for a focused answer.
+- Short follow-ups are linked only when they are brief, name no bank or ticker, and are
+  either a bare year or start like "kalau", "bagaimana dengan", "yang", "tahun", or
+  "untuk". The follow-up's topic replaces the earlier metric phrase, its parenthetical
+  aliases and qualifiers. Other follow-ups are treated as new questions.
+- With several banks selected, a question that names no bank shares the six slots
+  across them; a question that names banks or tickers keeps the global ranking, so one
+  bank can take most slots. A bank can also be present without its exact figure, as
+  with total assets in `mb-assets-2024`. Pick a bank in the sidebar for a focused
+  answer.
 
 ## Local setup
 
@@ -119,6 +137,14 @@ streamlit run app.py
 The index is about 80 MB of derived data: too large for git, and too slow to rebuild
 on a hosted machine. It is published as the `index-v1` release asset. On first start
 the app downloads it, verifies the SHA-256 checksum, and unpacks it into `index/`.
+
+An unpacked index is only served when its manifest matches the running code: embedding
+model, embedding dimension, chunking settings, and `INDEX_VERSION`. A stale index makes
+the app re-download the bundle; if the bundle is still incompatible, the app shows the
+setup message instead of using it. To publish a new index: rebuild with
+`python -m rag.ingest`, pack with `python -m rag.index_bundle pack`, publish the asset
+under a new tag, then update `INDEX_BUNDLE_URL`, `INDEX_BUNDLE_SHA256`, and
+`INDEX_VERSION` together in `rag/config.py`, `.env.example`, and the bundle tests.
 
 ```bash
 python -m rag.index_bundle fetch   # download the published bundle

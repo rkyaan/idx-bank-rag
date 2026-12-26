@@ -26,7 +26,9 @@ SYSTEM_INSTRUCTION = f"""Anda menjawab pertanyaan tentang laporan tahunan bank I
 Aturan:
 1. Gunakan hanya informasi dari KUTIPAN di bawah ini.
 2. Setiap kalimat yang memuat fakta atau angka harus diakhiri dengan sitasi dalam format
-   [DOKUMEN, hlm. N], memakai label dokumen yang tertulis pada kutipan.
+   [DOKUMEN, hlm. N], memakai label dokumen yang tertulis pada kutipan. Jika satu kalimat
+   memakai beberapa halaman, tulis satu sitasi per halaman, misalnya
+   [DOKUMEN, hlm. 112] [DOKUMEN, hlm. 113].
 3. Jika kutipan tidak memuat jawabannya, balas persis dengan kalimat berikut tanpa tambahan
    apa pun: {REFUSAL_TEXT}
 4. Jangan menebak, jangan memakai pengetahuan di luar kutipan, dan jangan memberi

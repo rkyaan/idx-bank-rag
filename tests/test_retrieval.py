@@ -6,11 +6,12 @@ import faiss
 import numpy as np
 import pytest
 
-from rag.config import Settings
+from rag.config import BANKS, Settings
 from rag.retriever import (
     Retriever,
     expand_query,
     mentioned_years,
+    named_banks,
     reciprocal_rank_fusion,
     strip_bank_mentions,
     tokenize,
@@ -327,6 +328,67 @@ def test_named_year_never_returns_another_year_unless_the_fallback_triggers() ->
     results = retriever.search("Berapa laba bersih tahun 2023?", ["BBCA"], top_k=2, method="bm25")
 
     assert [result.chunk.year for result in results] == [2024]
+
+
+def _multi_bank_retriever() -> Retriever:
+    """Five banks, with every BBRI passage outscoring every other bank's passage."""
+    chunks = []
+    vectors = []
+    for bank in ("BBCA", "BBRI", "BMRI", "BBNI", "BRIS"):
+        for index in range(3):
+            chunks.append(make_chunk(f"{bank}-{index}", bank, "laba bersih", page=index + 1))
+            vectors.append([1.0 if bank == "BBRI" else 0.4, 0.0])
+    return make_retriever(chunks, vectors, FixedEmbedder([1.0, 0.0]))
+
+
+def test_unnamed_multi_bank_query_interleaves_the_selected_banks() -> None:
+    retriever = _multi_bank_retriever()
+
+    results = retriever.search("Berapa laba bersih tahun 2024?", top_k=6)
+
+    assert [result.chunk.bank for result in results[:5]] == [
+        "BBCA",
+        "BBRI",
+        "BMRI",
+        "BBNI",
+        "BRIS",
+    ]
+    assert {result.chunk.bank for result in results} == {"BBCA", "BBRI", "BMRI", "BBNI", "BRIS"}
+
+
+def test_a_named_bank_query_is_not_rebalanced() -> None:
+    retriever = _multi_bank_retriever()
+
+    results = retriever.search("Bagaimana laba Bank Mandiri tahun 2024?", top_k=6)
+
+    assert "BMRI" not in {result.chunk.bank for result in results}
+    assert [result.chunk.bank for result in results[:3]] == ["BBRI", "BBRI", "BBRI"]
+
+
+def test_ticker_codes_are_recognized_as_bank_mentions() -> None:
+    assert named_banks("Bandingkan laba BBCA dan BBRI tahun 2024?", BANKS) == {"BBCA", "BBRI"}
+    assert named_banks("Berapa total aset BMRI dan BBNI tahun 2024?", BANKS) == {
+        "BMRI",
+        "BBNI",
+    }
+    assert named_banks("Bagaimana NPL BRIS?", BANKS) == {"BRIS"}
+
+
+def test_a_ticker_named_multi_bank_query_is_not_rebalanced() -> None:
+    retriever = _multi_bank_retriever()
+
+    results = retriever.search("Bandingkan laba BBCA dan BBRI tahun 2024?", top_k=6)
+
+    assert {result.chunk.bank for result in results} == {"BBCA", "BBRI"}
+    assert [result.chunk.bank for result in results[:3]] == ["BBRI", "BBRI", "BBRI"]
+
+
+def test_single_bank_selection_is_not_rebalanced() -> None:
+    retriever = _multi_bank_retriever()
+
+    results = retriever.search("Berapa laba bersih tahun 2024?", banks=["BBRI"], top_k=6)
+
+    assert [result.chunk.bank for result in results] == ["BBRI", "BBRI", "BBRI"]
 
 
 def test_dense_search_uses_the_expanded_query() -> None:

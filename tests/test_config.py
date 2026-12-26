@@ -26,6 +26,8 @@ ENV_KEYS = (
     "LLM_RETRY_ATTEMPTS",
     "LLM_RETRY_BACKOFF_SECONDS",
     "MAX_CONTEXT_CHARS",
+    "CONTEXT_CHUNK_BUDGET",
+    "INDEX_VERSION",
     "MIN_RELEVANCE_SCORE",
 )
 
@@ -54,7 +56,9 @@ def test_defaults_match_the_approved_plan() -> None:
     assert settings.llm_timeout_seconds == pytest.approx(45.0)
     assert settings.llm_retry_attempts == 1
     assert settings.llm_retry_backoff_seconds == pytest.approx(1.0)
-    assert settings.max_context_chars == 14000
+    assert settings.max_context_chars == 20000
+    assert settings.context_chunk_budget == 12
+    assert settings.index_version == 1
     assert settings.min_relevance_score == pytest.approx(0.0)
     assert settings.daily_request_cap == 200
     assert settings.llm_model is None
@@ -132,6 +136,16 @@ def test_non_positive_timeout_is_rejected() -> None:
 def test_non_positive_context_budget_is_rejected() -> None:
     with pytest.raises(ValueError, match="MAX_CONTEXT_CHARS"):
         Settings(max_context_chars=0)
+
+
+def test_non_positive_context_chunk_budget_is_rejected() -> None:
+    with pytest.raises(ValueError, match="CONTEXT_CHUNK_BUDGET"):
+        Settings(context_chunk_budget=0)
+
+
+def test_non_positive_index_version_is_rejected() -> None:
+    with pytest.raises(ValueError, match="INDEX_VERSION"):
+        Settings(index_version=0)
 
 
 def test_negative_relevance_floor_is_rejected() -> None:

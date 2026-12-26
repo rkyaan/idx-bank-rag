@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import shutil
 import sys
 import tarfile
@@ -23,6 +24,8 @@ from rag.config import (
     INDEX_BUNDLE_NAME,
     INDEX_BUNDLE_SHA256,
     INDEX_BUNDLE_URL,
+    Settings,
+    chunking_signature,
 )
 
 CHUNK_SIZE = 1 << 20
@@ -32,11 +35,47 @@ class IndexUnavailable(RuntimeError):
     """The index is missing and could not be downloaded."""
 
 
-def is_ready(index_dir: Path) -> bool:
-    """True when every file the retriever opens is already on disk."""
+def manifest_problems(index_dir: Path, settings: Settings) -> list[str]:
+    """Why an unpacked index does not match the running code, or an empty list."""
+    path = index_dir / "manifest.json"
+    if not path.is_file():
+        return ["the index manifest is missing"]
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ["the index manifest is unreadable"]
+
+    problems: list[str] = []
+    version = manifest.get("version", 1)
+    if version != settings.index_version:
+        problems.append(f"index version is {version!r}, expected {settings.index_version!r}")
+    if manifest.get("embedding_model") != settings.embed_model:
+        problems.append(
+            f"embedding model is {manifest.get('embedding_model')!r}, "
+            f"expected {settings.embed_model!r}"
+        )
+    if manifest.get("embed_dim") != settings.embed_dim:
+        problems.append(
+            f"embedding dimension is {manifest.get('embed_dim')!r}, expected {settings.embed_dim!r}"
+        )
+    if manifest.get("chunking") != chunking_signature(settings):
+        problems.append(
+            f"chunking is {manifest.get('chunking')!r}, expected {chunking_signature(settings)!r}"
+        )
+    return problems
+
+
+def is_ready(index_dir: Path, settings: Settings | None = None) -> bool:
+    """True when every file the retriever opens is already on disk.
+
+    With settings, the manifest must also match the embedding model, chunking, and
+    index version, so a warm host cannot quietly serve an index built by older code.
+    """
     if not (index_dir / "chunks.jsonl").is_file():
         return False
-    return all((index_dir / "faiss" / f"{bank}.faiss").is_file() for bank in BANKS)
+    if not all((index_dir / "faiss" / f"{bank}.faiss").is_file() for bank in BANKS):
+        return False
+    return settings is None or not manifest_problems(index_dir, settings)
 
 
 def sha256_of(path: Path) -> str:
@@ -68,9 +107,10 @@ def ensure_index(
     url: str | None = None,
     sha256: str | None = None,
     force: bool = False,
+    settings: Settings | None = None,
 ) -> Path:
-    """Download and unpack the index bundle unless a complete index already exists."""
-    if not force and is_ready(index_dir):
+    """Download and unpack the index bundle unless a compatible index already exists."""
+    if not force and is_ready(index_dir, settings):
         return index_dir
 
     url = url or INDEX_BUNDLE_URL
@@ -106,6 +146,12 @@ def ensure_index(
             else:
                 shutil.copy2(entry, target)
 
+    if settings is not None:
+        problems = manifest_problems(index_dir, settings)
+        if problems:
+            raise IndexUnavailable(
+                "Index bundle is incompatible with this code: " + "; ".join(problems)
+            )
     if not is_ready(index_dir):
         raise IndexUnavailable(f"Index bundle unpacked but incomplete in {index_dir}")
     return index_dir
@@ -143,7 +189,13 @@ def main(argv: list[str] | None = None) -> int:
             size = archive.stat().st_size / (1 << 20)
             print(f"{archive}  {size:.1f} MB  sha256={sha256_of(archive)}")
         else:
-            path = ensure_index(args.index_dir, url=args.url, sha256=args.sha256, force=args.force)
+            path = ensure_index(
+                args.index_dir,
+                url=args.url,
+                sha256=args.sha256,
+                force=args.force,
+                settings=Settings.from_env(),
+            )
             print(f"Index ready at {path}")
     except IndexUnavailable as exc:
         print(exc, file=sys.stderr)

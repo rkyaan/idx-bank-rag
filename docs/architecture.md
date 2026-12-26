@@ -9,18 +9,20 @@ language model to answer only from them.
 
 ```mermaid
 flowchart LR
-    Q[question] --> N[normalise: bank and year filters]
+    Q[question] --> F[rewrite a short follow-up]
+    F --> N[normalise: bank and year filters]
     N --> X[expand vague terms]
     X --> D[dense search: e5 + FAISS]
     X --> B[keyword search: BM25]
     D --> R[reciprocal rank fusion]
     B --> R
-    R --> T[top 6 passages]
-    T --> P[prompt with page-labelled context]
+    R --> T[top 6 passages, bank-balanced when unnamed]
+    T --> E[add sibling chunks of the selected pages]
+    E --> P[prompt with page-labelled context]
     P --> L[Gemini]
     L --> V[citation check]
     V -->|valid| A[answer with sources]
-    V -->|model refusal or no valid citation| F[refusal with reason]
+    V -->|model refusal or no valid citation| F2[refusal with reason]
 ```
 
 The interface is a single Streamlit page. `answer_question(question, banks)` is the
@@ -47,7 +49,8 @@ PDF ──► PyMuPDF page text ──► token-aware chunks ──► e5-small 
   per bank lets a filtered question search only the relevant vectors.
 
 The output is `index/chunks.jsonl` (passages and metadata), `index/faiss/<bank>.faiss`,
-and `index/manifest.json` (document checksums, chunk counts, build time).
+and `index/manifest.json` (document checksums, chunk counts, build time, embedding model,
+chunking signature, and index version).
 
 ## Retrieval
 
@@ -82,17 +85,47 @@ stops a 2023 question from being crowded out by 2024 passages that merely score 
 If no passage of the named year matches at all, the unfiltered ranking is used instead
 of returning nothing.
 
+When more than one bank is selected and the question names none, the top slots are
+interleaved round-robin across the selected banks instead of taking the global top six.
+A question that names a bank or its ticker (`BBCA`, `BBRI`, `BMRI`, `BBNI`, `BRIS`), or
+a single-bank selection, keeps the global ranking. This
+stops a generic question such as "Berapa laba bersih tahun 2024?" from spending every
+slot on the bank with the most matching passages.
+
+Short follow-ups are rewritten before retrieval without a model call. If the previous
+user question exists and the new one is at most eight tokens, names no bank or ticker,
+and starts like "kalau", "bagaimana dengan", "yang", "tahun", or "untuk" (or is a bare
+year such as "2023?"), the earlier question supplies the missing subject. A new topic
+replaces the previous metric phrase rather than being appended: "Berapa laba bersih BCA
+2024?" followed by "kalau aset 2023?" searches "Berapa total aset BCA 2023?". The
+replaced span includes parenthetical aliases and qualifiers such as "rasio kecukupan
+modal (CAR)", "dana pihak ketiga (simpanan nasabah)", "total loan at risk (LaR)",
+"risiko utama yang dilaporkan", and "NPL gross"; "aset", "laba", and "DPK" expand to
+"total aset", "laba bersih", and "dana pihak ketiga", and an "Apa ..." question becomes
+"Berapa ...". Any NPL/NPF in the new topic is written as NPF for the sharia bank, and a
+December date becomes "tahun" when the new topic is profit. A year-only follow-up keeps
+the earlier question with the year swapped, so "kalau 2023?" gives "Berapa laba bersih
+BCA 2023?". A short question with its own subject, such as "Berapa NPL 2024?", is left
+alone. The message shown in the chat stays as typed.
+
 ## Answer generation
 
 The six highest-ranked passages are rendered as page-labelled blocks and sent to
 Gemini with three rules: answer only from the blocks, cite every figure as
-`[DOC, hlm. PAGE]`, and reply with a fixed refusal sentence when the blocks do not
-contain the answer.
+`[DOC, hlm. PAGE]` (one citation per page), and reply with a fixed refusal sentence when
+the blocks do not contain the answer.
+
+Before prompting, each selected page is expanded to its other chunks in index order, up
+to `CONTEXT_CHUNK_BUDGET` chunks and `MAX_CONTEXT_CHARS` characters. The original top
+results are always kept first, so expansion cannot displace them. This lets the model see
+a sentence that sits in a sibling chunk of a page that was retrieved.
 
 The reply is then validated, not trusted:
 
-- Every citation is matched against the passages that were actually retrieved. A
-  citation to a page outside the context is removed.
+- Citation brackets may name several pages, several documents, a range such as
+  `112-113`, or semicolon-separated entries. Every page is matched against the passages
+  that were actually retrieved; an invalid page is dropped, and a bracket left with no
+  valid page is removed. A malformed citation is therefore never printed unvalidated.
 - An answer whose citations all disappear, or that begins with the refusal phrase, is
   replaced by the refusal text and returned with no sources.
 - Whitespace and punctuation left behind by removed citations are cleaned up.
@@ -118,6 +151,16 @@ release asset. On first start the app downloads it, verifies a SHA-256 checksum,
 unpacks it into `index/`. A failed download shows a setup message rather than a stack
 trace.
 
+An unpacked index is only served when its manifest matches the running code:
+embedding model, embedding dimension, chunking signature, and `INDEX_VERSION`. A missing
+version is read as version 1, so the shipped `index-v1` manifest remains valid. A stale
+index makes `ensure_index` re-download the bundle; if the bundle is still incompatible,
+or `Retriever.from_index` is called directly, the run fails with a setup error instead of
+silently mixing old passages with new settings. The release checklist is: rebuild with
+`python -m rag.ingest`, `python -m rag.index_bundle pack`, publish the asset under a new
+tag, then update `INDEX_BUNDLE_URL`, `INDEX_BUNDLE_SHA256`, and `INDEX_VERSION` together
+in `rag/config.py`, `.env.example`, and the bundle tests.
+
 Settings come from environment variables locally and from `st.secrets` on Streamlit
 Community Cloud. `rag/config.py` checks the environment first, so the same code runs
 in both places.
@@ -140,6 +183,10 @@ unexpected errors, without logging keys or prompts.
 | Prompt and citation check for refusal | Score threshold | Fused scores overlap between answerable and unanswerable questions |
 | Temperature 0 | Default sampling | Extraction has one correct answer; sampling caused random refusals |
 | Index as release asset | Commit to git, or rebuild on deploy | Keeps the repository small and the deploy fast |
+| Manifest compatibility guard | File-existence check only | A stale unpacked index would silently mix old passages with new settings |
+| Round-robin slots for unnamed multi-bank questions | Global top six | Keeps every selected bank in the context instead of one bank taking all slots |
+| Page expansion before prompting | Top chunks only | A sentence in a sibling chunk of a retrieved page becomes visible to the model |
+| Deterministic follow-up rewrite | Second model call | Keeps short follow-ups working without spending quota or adding latency |
 | `MIN_RELEVANCE_SCORE=0` | Tuned cutoff | Measured on real questions and found not to separate the classes |
 
 ## Failure modes
